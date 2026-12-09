@@ -1,0 +1,129 @@
+# =====================================================================
+# LoanCore — configuration commune à tous les profils.
+# Miroir de FinCore : même socle (Flyway, JPA validate, RFC 9457, JWT).
+# =====================================================================
+spring:
+  application:
+    name: LoanCore
+
+  # Charge `.env` local (ignoré par Git) : FINCORE_JWT_SECRET, LOANCORE_DB_*…
+  # `optional:` = pas d'échec si absent (CI / prod avec vraies variables).
+  config:
+    import: optional:file:.env[.properties]
+
+  profiles:
+    default: dev
+
+  datasource:
+    # Port 5434 : 5432 = PostgreSQL de Laragon, 5433 = base FinCore.
+    url: ${LOANCORE_DB_URL:jdbc:postgresql://localhost:5434/loancore}
+    username: ${LOANCORE_DB_USERNAME:loancore}
+    password: ${LOANCORE_DB_PASSWORD:loancore_local_dev}
+
+  jpa:
+    # Flyway est le SEUL propriétaire du schéma ; Hibernate se contente de
+    # vérifier que les entités correspondent aux tables.
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+
+  # Jackson 3 (Boot 4) : dates ISO-8601 par défaut. On omet juste les nulls.
+  jackson:
+    default-property-inclusion: non_null
+
+  mvc:
+    # Les erreurs Spring MVC standards deviennent des corps RFC 9457.
+    problemdetails:
+      enabled: true
+
+# =====================================================================
+# Paramètres LoanCore
+# =====================================================================
+loancore:
+  security:
+    # Secret HS256 PARTAGÉ avec FinCore (RG-AUTH-01). LoanCore valide les
+    # jetons FinCore ; il n'en émet jamais. Sans valeur → échec net au
+    # démarrage (fail fast) : on ne sert pas sans pouvoir vérifier les jetons.
+    jwt-secret: ${FINCORE_JWT_SECRET:}
+  core-banking:
+    # URL interne de FinCore (utilisée à partir des phases d'intégration).
+    base-url: ${FINCORE_BASE_URL:http://localhost:8080}
+
+# =====================================================================
+# Actuator — santé / métriques (liveness & readiness pour Docker)
+# =====================================================================
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+
+# =====================================================================
+# Logs — correlationId injecté dans le MDC par CorrelationIdFilter
+# =====================================================================
+logging:
+  pattern:
+    correlation: "%X{correlationId:-} "
+  level:
+    root: INFO
+    com.wince.loancore: DEBUG
+---
+# ── Profil DEV : Swagger ouvert ──────────────────────────────────────
+spring:
+  config:
+    activate:
+      on-profile: dev
+
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+---
+# ── Profil TEST : Testcontainers fournit la base ─────────────────────
+spring:
+  config:
+    activate:
+      on-profile: test
+
+logging:
+  level:
+    root: WARN
+    com.wince.loancore: INFO
+---
+# ── Profil PROD : Swagger fermé, secret obligatoire ──────────────────
+spring:
+  config:
+    activate:
+      on-profile: prod
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+# Aucune valeur de repli en prod : si le secret manque, on refuse de servir.
+loancore:
+  security:
+    jwt-secret: ${FINCORE_JWT_SECRET}
+
+management:
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  level:
+    root: INFO
+    com.wince.loancore: INFO

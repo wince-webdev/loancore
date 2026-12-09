@@ -1,0 +1,46 @@
+HELP.md
+target/
+.mvn/wrapper/maven-wrapper.jar
+
+### Secrets — jamais dans Git (cf. cahier des charges §2.2) ###
+.env
+*.env
+!.env.example
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### VS Code ###
+.vscode/
+
+### Crash JVM (hs_err/replay) et logs — jamais versionnés ###
+hs_err_pid*.log
+replay_pid*.log
+*.log
+
+### Documents clients (volume local) ###
+storage/

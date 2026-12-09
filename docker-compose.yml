@@ -1,0 +1,112 @@
+# =====================================================================
+# LoanCore — orchestration complète (cahier des charges §13)
+#   docker compose up --build
+# Démarre : fincore-db, fincore, loancore-db, loancore.
+#
+# FinCore tourne sur 8080, LoanCore sur 8081. Chaque service a SA base :
+# isolation des données (un service = un schéma, un propriétaire).
+# =====================================================================
+
+services:
+  # ── Base de données FinCore ──────────────────────────────────────────
+  fincore-db:
+    image: postgres:17
+    container_name: fincore-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fincore}
+      POSTGRES_USER: ${POSTGRES_USER:-fincore}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fincore_local_dev}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - fincore-db-data:/var/lib/postgresql/data
+    networks:
+      - banking-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-fincore} -d $${POSTGRES_DB:-fincore}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # ── API FinCore (projet 1) ───────────────────────────────────────────
+  fincore:
+    build:
+      context: ../fincore
+    container_name: fincore
+    environment:
+      FINCORE_DB_URL: jdbc:postgresql://fincore-db:5432/${POSTGRES_DB:-fincore}
+      FINCORE_DB_USERNAME: ${POSTGRES_USER:-fincore}
+      FINCORE_DB_PASSWORD: ${POSTGRES_PASSWORD:-fincore_local_dev}
+      FINCORE_JWT_SECRET: ${FINCORE_JWT_SECRET:?Definir FINCORE_JWT_SECRET dans .env (voir .env.example)}
+    ports:
+      - "${FINCORE_PORT:-8080}:8080"
+    depends_on:
+      fincore-db:
+        condition: service_healthy
+    networks:
+      - banking-net
+    restart: unless-stopped
+
+  # ── Base de données LoanCore ─────────────────────────────────────────
+  loancore-db:
+    image: postgres:17
+    container_name: loancore-db
+    environment:
+      POSTGRES_DB: ${LOANCORE_POSTGRES_DB:-loancore}
+      POSTGRES_USER: ${LOANCORE_POSTGRES_USER:-loancore}
+      POSTGRES_PASSWORD: ${LOANCORE_POSTGRES_PASSWORD:-loancore_local_dev}
+    ports:
+      - "${LOANCORE_POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - loancore-db-data:/var/lib/postgresql/data
+    networks:
+      - banking-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-loancore} -d $${POSTGRES_DB:-loancore}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # ── API LoanCore (ce projet) ─────────────────────────────────────────
+  loancore:
+    build:
+      context: .
+    container_name: loancore
+    environment:
+      LOANCORE_DB_URL: jdbc:postgresql://loancore-db:5432/${LOANCORE_POSTGRES_DB:-loancore}
+      LOANCORE_DB_USERNAME: ${LOANCORE_POSTGRES_USER:-loancore}
+      LOANCORE_DB_PASSWORD: ${LOANCORE_POSTGRES_PASSWORD:-loancore_local_dev}
+      # Même secret HS256 que FinCore : LoanCore VALIDE les jetons émis
+      # par FinCore (jamais il n'en émet).
+      FINCORE_JWT_SECRET: ${FINCORE_JWT_SECRET:?Definir FINCORE_JWT_SECRET dans .env (voir .env.example)}
+      # URL interne de FinCore (utilisée à partir de la phase L4/L5).
+      FINCORE_BASE_URL: http://fincore:8080
+    ports:
+      - "${LOANCORE_PORT:-8081}:8081"
+    volumes:
+      # Volume pour les documents clients (jamais dans l'image).
+      - loancore-storage:/app/storage
+    depends_on:
+      loancore-db:
+        condition: service_healthy
+      fincore:
+        condition: service_started
+    networks:
+      - banking-net
+    restart: unless-stopped
+
+volumes:
+  fincore-db-data:
+    name: fincore-db-data
+  loancore-db-data:
+    name: loancore-db-data
+  loancore-storage:
+    name: loancore-storage
+
+networks:
+  banking-net:
+    name: banking-net
