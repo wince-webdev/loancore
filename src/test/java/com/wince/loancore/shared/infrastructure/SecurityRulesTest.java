@@ -59,11 +59,11 @@ class SecurityRulesTest {
     void valid_fincore_token_is_accepted() throws Exception {
         String token = mintToken(secret);
 
-        // Authentifié : la sécurité laisse passer ; aucune route n'existe
-        // encore sur cet endpoint → 404 (et non 401). Prouve que le jeton est OK.
+        // Phase L2 : la route existe désormais → le jeton valide obtient 200
+        // (avant L2 c'était 404 « route absente », ce qui prouvait déjà le jeton).
         mockMvc.perform(get("/api/v1/products")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isOk());
     }
 
     @Test

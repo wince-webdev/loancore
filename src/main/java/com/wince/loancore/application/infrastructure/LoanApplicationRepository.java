@@ -37,8 +37,8 @@ public interface LoanApplicationRepository extends JpaRepository<LoanApplication
     List<LoanApplication> findAllSubmitted();
 
     /** Trouver les demandes récentes (derniers jours) pour le workflow. */
-    @Query("SELECT la FROM LoanApplication la WHERE la.status = :status AND la.created_at >= CURRENT_DATE - 30")
-    List<LoanApplication> findByStatusAndRecent(@Param("status") String status, @Param("businessDate") LocalDate businessDate);
+    @Query("SELECT la FROM LoanApplication la WHERE la.status = :status AND la.createdAt >= :since")
+    List<LoanApplication> findByStatusAndRecent(@Param("status") String status, @Param("since") java.time.LocalDateTime since);
 
     /** Vérifier si un client a déjà une demande active pour ce produit. */
     boolean existsByCustomerIdAndProductIdAndStatusIn(UUID customerId, Long productId, String... statuses);

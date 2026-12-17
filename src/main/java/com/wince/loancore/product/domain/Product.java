@@ -10,14 +10,16 @@ import java.time.LocalDate;
  * Versionnée : tout produit modifié crée une nouvelle version (valid_from).
  */
 @Entity
-@Table(name = "loan_product")
+@Table(name = "loan_product",
+        uniqueConstraints = @UniqueConstraint(name = "uq_loan_product_code_valid_from",
+                columnNames = {"code", "valid_from"}))
 public class Product {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "code", unique = true, nullable = false)
+    @Column(name = "code", nullable = false)
     private String code;
 
     @Column(name = "name", nullable = false)

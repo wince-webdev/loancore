@@ -265,3 +265,83 @@ la partie `:from IS NULL` produit un paramètre **non typé** ; PostgreSQL refus
 - [x] Audit de tous les appels internes (rôle `SERVICE`)
 - [x] Tests CA-L0-01 / CA-L0-02 écrits
 - [x] Tests exécutés au vert (Docker opérationnel — 9/9, puis `verify` 140/140)
+
+---
+
+## Phase L1 — Squelette, sécurité JWT, socle technique
+
+### 1. Objectif
+Démarrer LoanCore comme service Spring Boot 4 autonome qui **valide** les JWT émis par FinCore (il n'émet jamais de jeton), avec Flyway seul propriétaire du schéma et un premier test de sécurité vert.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Squelette Boot 4.1.2 / Java 25 | `pom.xml`, `LoanCoreApplication.java` | même stack que FinCore |
+| Resource Server JWT | `shared/infrastructure/JwtConfig.java`, `SecurityConfig.java` | signature HS256 partagée, claim `role` → `ROLE_*`, 401/403 en `problem+json` |
+| Socle | `shared/domain/{Money,Rate,Currency,ErrorCode,LoanCoreException}.java`, `ClockConfig`, `CorrelationIdFilter`, `GlobalExceptionHandler` | argent en `BigDecimal`, erreurs RFC 9457 |
+| Flyway V1 | `db/migration/V1__init_technical_schema.sql` | tables transverses : `job_run`, `idempotency_record`, `outbox_event`, `audit_log` |
+| Docker | `Dockerfile`, `docker-compose.yml`, `.env.example` | FinCore + 2 bases + LoanCore (8081) |
+
+### 3. Vérifier
+```powershell
+docker info
+.\mvnw.cmd verify   # SecurityRulesTest : health public, 401 sans jeton, 403 non, jeton falsifié rejeté
+```
+
+### 4. Pièges
+- Spring Security 7 : déclarer explicitement `jwt(...)` sur le resource server, sinon `Jwt and Opaque Token are the only supported formats`.
+- `ddl-auto: validate` : toute entité JPA sans table Flyway correspondante fait échouer le démarrage (utile, mais à connaître).
+
+---
+
+## Phase L2 — Produits + simulation et mathématiques financières
+
+### 1. Objectif
+Catalogue de produits versionné (RG-PRD-01/02) et moteur de simulation **exact au franc près** : 3 modes d'amortissement, différé, frais clampés, assurance, TEG par bisection, plafond d'usure — chaque formule écrite d'abord dans `docs/FORMULES.md`, puis testée avec les vecteurs CA-SIM-01..04.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Migration V3 + seed | `db/migration/V3__create_product_tables.sql` | `loan_product` (unique `code+valid_from`), `system_param`, 4 produits de l'annexe A, `usury_rate_cap = 0.30` (démonstration) |
+| Calculateur pur | `simulation/service/AmortizationCalculator.java` | annuité/capital constant/in fine, différé, clamp des frais, dates ancrées, TEG bisection |
+| Service | `simulation/service/SimulationService.java` | résolution produit/explicite, bornes CA-PRD-01, usure RG-SIM-07 |
+| Produits | `product/application/ProductService.java`, `product/api/{ProductController,AdminProductController,ProductDtos}.java` | GET `/api/v1/products` ; POST/PUT `/api/v1/admin/products` ADMIN, modification = nouvelle version |
+| Simulation API | `simulation/api/SimulationController.java` | POST `/api/v1/simulations` + `/compare` (max 3) |
+| Formules | `docs/FORMULES.md` | toutes les formules + exemple chiffré à la main (3 mois) |
+| Paramètres | `admin/domain/SystemParam.java`, `admin/infrastructure/SystemParamRepository.java` | lecture des paramètres système |
+
+### 3. Points clés à savoir expliquer
+- **Dernière échéance ajustée** : Σ capital = principal exactement, jamais d'écart d'arrondi perdu (RG-SIM-03, testé sur 200 combinaisons).
+- **TEG ≠ taux nominal** : même sans frais, TEG = (1+i)^12 − 1 = 12,68 % pour 12 % nominal (taux *effectif* annuel). Avec frais 1 % + assurance 0,6 % : ≈ 16,06 % (CA-SIM-02).
+- Les frais de dossier ne sont **pas** une échéance : déduits du net versé au client, ils entrent dans le TEG via `P − frais`.
+- Dates depuis l'ancre : `firstDueDate.plusMonths(k)` — 31 janv. → 28 févr. → **31 mars** (ne pas enchaîner les `plusMonths`).
+
+### 4. Commandes
+```powershell
+docker info                                   # Testcontainers a besoin du démon Docker
+.\mvnw.cmd -q -Dtest=AmortizationCalculatorTest test   # CA-SIM-01..04 (unitaire, rapide)
+.\mvnw.cmd verify                             # tout : 25 tests (unitaire + Testcontainers + MockMvc)
+```
+
+### 5. Tests L2
+- `AmortizationCalculatorTest` (8) : CA-SIM-01 (annuité 88 849, Σ intérêts 66 186), CA-SIM-02 (TEG ≈ 16,06 %, PV de contrôle = 990 000), CA-SIM-03 (200 combinaisons, Σ capital exact), CA-SIM-04 (fin de mois + bissextile), capital constant, bullet, différé, clamp des frais.
+- `SimulationAndProductsApiTest` (6) : seed visible via l'API, simulation par produit, `AMOUNT_OUT_OF_RANGE`/`TERM_OUT_OF_RANGE`, `USURY_CAP_EXCEEDED` (422), compare ≤ 3, ADMIN crée / CUSTOMER 403.
+
+### 6. Pièges rencontrés
+1. **Contexte Spring cassé par un repo L3 préexistant** : `LoanApplicationRepository.findByStatusAndRecent` utilisait `la.created_at` (colonne SQL, pas un attribut JPQL) et `CURRENT_DATE() - 30` invalide → *tous* les tests d'intégration échouaient au chargement du contexte. Corrigé en `la.createdAt >= :since` (paramètre `LocalDateTime`). À retenir : lire le **premier** `Caused by` dans `target/surefire-reports/*.txt`.
+2. **Deux attentes de test fausses, code juste** : TEG sans frais = 12,68 % (effectif) et non 12 % ; dernier intérêt en capital constant = 100 (10 000 × 1 %) et non 10. Toujours recalculer à la main avant de « corriger » le code.
+3. `@Valid` sur `List<>` déprécié (HV000271) → `List<@Valid SimulationRequest>`.
+
+### 7. Questions d'entretien
+- *Pourquoi la dernière échéance est-elle ajustée ?* Pour que Σ capital = principal au franc près malgré les arrondis mensuels.
+- *Comment calculez-vous le TEG ?* Bisection sur le taux mensuel qui actualise les échéances au net perçu (P − frais), puis (1+r)^12 − 1.
+- *Pourquoi un produit modifié crée-t-il une nouvelle ligne ?* Les prêts déjà accordés gardent leurs conditions d'origine ; l'historique reste traçable.
+
+### 8. État de sortie L2
+- [x] Produits seedés (annexe A) + `system_param` (usure démo 0.30)
+- [x] Simulation 3 modes + différé + frais clampés + assurance, TEG bisection, usure
+- [x] Endpoints du catalogue §9 sous `/api/v1`, DTO `record`, erreurs RFC 9457
+- [x] CA-SIM-01..04 verts — `docs/FORMULES.md` à jour
+- [x] `./mvnw verify` : **25/25 tests, BUILD SUCCESS**
+
+> Reste pour L3 : refonte complète du module `application` (encore un squelette non testé : scoring codé en dur, `==` sur les statuts, pas de service ni de DTO). La migration `loan_product` est en place pour les vérifications de bornes/KYC à la création de demande.

@@ -1,0 +1,120 @@
+# LoanCore — Formules financières (phase L2)
+
+> Chaque formule est écrite ici **avant** son implémentation, avec un exemple
+> chiffré vérifiable à la main. L'implémentation est dans
+> `simulation/service/AmortizationCalculator.java`, les tests dans
+> `simulation/service/AmortizationCalculatorTest.java` (CA-SIM-01..04).
+>
+> **Conventions générales**
+> - Taux et pourcentages toujours en **fractions** : `0.12` = 12 %.
+> - Montants jamais en `double` : `BigDecimal`, arrondi `HALF_UP` à
+>   l'échelle de la devise (XOF = 0 décimale, EUR/USD = 2).
+> - Seule exception (§3.2 du cahier) : le calcul du TEG utilise `double`
+>   en interne, converti en `BigDecimal` (échelle 8) à la fin.
+> - Intérêt de période : `capital restant × taux mensuel`, arrondi `HALF_UP`.
+> - **Dernière échéance ajustée** : elle absorbe l'écart d'arrondi pour que
+>   `Σ capital = principal` exactement et capital restant final = 0 (RG-SIM-03).
+
+## 1. Annuité constante (ANNUITY)
+
+Taux mensuel : `i = taux annuel nominal / 12`
+
+```
+A = P · i / (1 − (1 + i)^(−n))
+```
+
+avec `P` principal, `n` nombre d'échéances d'amortissement. `A` est arrondie
+à l'échelle de la devise. Chaque mois : intérêt = capital restant × i,
+capital = A − intérêt.
+
+**Exemple (CA-SIM-01)** — P = 1 000 000 XOF, 12 %/an, 12 mois, sans frais ni assurance :
+
+- `i = 0,01` ; `A = 1 000 000 × 0,01 / (1 − 1,01^−12) = 88 848,79 → 88 849 XOF`
+- 1re échéance : intérêt 10 000, capital 78 849, restant 921 151
+- **Σ intérêts = 66 186 XOF**, Σ capital = 1 000 000 exactement, restant final = 0
+
+Si `i = 0` : `A = P / n`.
+
+## 2. Capital constant (CONSTANT_PRINCIPAL)
+
+```
+capital_k = P / n          (arrondi, dernière échéance ajustée)
+intérêt_k = capital restant_{k−1} × i       (décroît chaque mois)
+```
+
+## 3. In fine (BULLET)
+
+Capital remboursé uniquement à la dernière échéance ; intérêts seuls avant.
+
+## 4. Différé (grace_period_months, RG-SIM-02)
+
+Pendant le différé, seuls les **intérêts sont dus** (et l'assurance) ;
+le capital n'est pas amorti. L'échéancier total compte
+`grace + term` lignes ; `term` = nombre d'échéances d'amortissement.
+Exemple : 12 % sur 1 000 000 avec 2 mois de différé → 2 échéances de
+10 000 XOF d'intérêts, puis l'annuité calculée sur `term`.
+
+## 5. Frais de dossier et assurance (RG-SIM-04)
+
+```
+frais = clamp(P × frais%, min, max)         (arrondi à l'échelle)
+assurance mensuelle = P × assurance annuelle / 12
+```
+
+Les frais ne sont **pas** une échéance : ils sont déduits du net versé au
+client au décaissement (crédit `LOAN_FEE_INCOME`, RG-DSB-01) et entrent
+dans le TEG via le net perçu. L'assurance s'ajoute à chaque échéance.
+
+## 6. Dates d'échéance (RG-SIM-05, CA-SIM-04)
+
+Date de l'échéance k : `firstDueDate.plusMonths(k)`, calculée **depuis
+l'ancre** (jamais enchaînée mois par mois). `LocalDate.plusMonths` réduit
+au dernier jour du mois si nécessaire :
+
+- décaissement le 31/01 → échéances **28/02** (ou 29/02 bissextile), puis **31/03**…
+
+## 7. TEG — taux effectif global (RG-SIM-06, CA-SIM-02)
+
+Le TEG mensuel `r` est la racine de :
+
+```
+P − frais = Σ_k  échéance_totale_k / (1 + r)^k
+```
+
+(l'échéance totale = capital + intérêts + assurance ; le différé décale
+les versements). Résolution par **bisection** : on double la borne haute
+jusqu'à encadrer la racine, puis 200 itérations (tolérance ~1e-12).
+
+```
+TEG annuel = (1 + r)^12 − 1
+```
+
+**Exemple** — P = 1 000 000, 12 % nominal, 12 mois, frais 1 % (10 000,
+dans les bornes 5 000–50 000 de PERSO-STD), assurance 0,6 %/an (500/mois) :
+
+- net perçu = 990 000 ; échéances = annuité 88 849 + 500 = 89 349 (dernière ajustée)
+- `r ≈ 0,012488` → **TEG ≈ 16,06 %** > 12 % nominal ✔ (les frais et
+  l'assurance augmentent toujours le TEG, CA-SIM-02)
+
+## 8. Plafond d'usure (RG-SIM-07)
+
+Si `TEG > system_param.usury_rate_cap` → offre rejetée
+`422 USURY_CAP_EXCEEDED` (détail : `teg`, `usuryRateCap`).
+Valeur de seed **0.30 = démonstration uniquement**, à régler par l'ADMIN
+selon la réglementation applicable (annexe A du cahier).
+
+## 9. Exemple complet à la main (3 mois, pour révision)
+
+P = 300 000 XOF, 12 %/an (i = 1 %), 3 mois ANNUITY, assurance 0,6 %/an
+(150/mois), frais 1 % = 3 000 (clampé entre 5 000 et 50 000 → voir §5 :
+300 000 × 1 % = 3 000 < min 5 000 → **frais = 5 000**).
+
+`A = 300 000 × 0,01 / (1 − 1,01^−3) = 102 006,63 → 102 007`
+
+| N° | Restant début | Intérêt | Capital | Assurance | Total | Restant fin |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 300 000 | 3 000 | 99 007 | 150 | 102 157 | 200 993 |
+| 2 | 200 993 | 2 010 | 99 997 | 150 | 102 157 | 100 996 |
+| 3 | 100 996 | 1 010 | 100 996 | 150 | 102 156 | 0 |
+
+Σ capital = 300 000 ✔ · Σ intérêts = 6 020 · coût total = 6 020 + 450 + 5 000 = 11 470.

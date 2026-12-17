@@ -1,42 +1,57 @@
 package com.wince.loancore.simulation.domain;
 
+import com.wince.loancore.product.domain.AmortizationType;
+import com.wince.loancore.shared.domain.Currency;
+import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 
-/** Demande de simulation de crédit. */
-public class SimulationRequest {
+/**
+ * Requête de simulation (POST /api/v1/simulations) — DTO validé.
+ *
+ * <p>Deux façons de renseigner les conditions :</p>
+ * <ul>
+ *   <li>{@code productId} présent → taux, frais, assurance, différé et
+ *       devise viennent du produit (bornes vérifiées, CA-PRD-01) ;</li>
+ *   <li>sinon → conditions explicites obligatoires.</li>
+ * </ul>
+ * <p>Taux et pourcentages en fractions : 0.12 = 12 %.</p>
+ */
+public record SimulationRequest(
+        Long productId,
 
-    private BigDecimal capital; // P principal
-    private BigDecimal tauxAnnuelNominal; // taux nominal annuel
-    private int dureeMois; // n en mois
-    private String typeAmortissement; // ANNUITY, CONSTANT_PRINCIPAL, BULLET
-    private int gracePeriodMonths; // différé grace_period_months
-    private BigDecimal fraisDossierPercent; // frais de dossier en %
-    private BigDecimal assuranceAnnualPercent; // assurance annuelle en %
-    private LocalDate firstDueDate; // date échéance première échéance
+        @NotNull(message = "Le capital est obligatoire")
+        @DecimalMin(value = "0.0001", message = "Le capital doit être positif")
+        BigDecimal principal,
 
-    // Getters and setters
-    public BigDecimal getCapital() { return capital; }
-    public void setCapital(BigDecimal capital) { this.capital = capital; }
+        BigDecimal annualNominalRate,
+        @Min(value = 1, message = "La durée doit être d'au moins 1 mois")
+        Integer termMonths,
+        AmortizationType amortizationType,
 
-    public BigDecimal getTauxAnnuelNominal() { return tauxAnnuelNominal; }
-    public void setTauxAnnuelNominal(BigDecimal tauxAnnuelNominal) { this.tauxAnnuelNominal = tauxAnnuelNominal; }
+        @Min(value = 0, message = "Le différé ne peut pas être négatif")
+        Integer gracePeriodMonths,
+        BigDecimal originationFeePercent,
+        BigDecimal originationFeeMin,
+        BigDecimal originationFeeMax,
+        BigDecimal insuranceAnnualPercent,
+        Currency currency,
+        LocalDate firstDueDate) {
 
-    public int getDureeMois() { return dureeMois; }
-    public void setDureeMois(int dureeMois) { this.dureeMois = dureeMois; }
+    /** Sans produit, les conditions explicites sont obligatoires. */
+    @AssertTrue(message = "annualNominalRate, termMonths et amortizationType sont obligatoires sans productId")
+    public boolean hasCompleteTerms() {
+        return productId != null || (annualNominalRate != null && termMonths != null && amortizationType != null);
+    }
 
-    public String getTypeAmortissement() { return typeAmortissement; }
-    public void setTypeAmortissement(String typeAmortissement) { this.typeAmortissement = typeAmortissement; }
-
-    public int getGracePeriodMonths() { return gracePeriodMonths; }
-    public void setGracePeriodMonths(int gracePeriodMonths) { this.gracePeriodMonths = gracePeriodMonths; }
-
-    public BigDecimal getFraisDossierPercent() { return fraisDossierPercent; }
-    public void setFraisDossierPercent(BigDecimal fraisDossierPercent) { this.fraisDossierPercent = fraisDossierPercent; }
-
-    public BigDecimal getAssuranceAnnualPercent() { return assuranceAnnualPercent; }
-    public void setAssuranceAnnualPercent(BigDecimal assuranceAnnualPercent) { this.assuranceAnnualPercent = assuranceAnnualPercent; }
-
-    public LocalDate getFirstDueDate() { return firstDueDate; }
-    public void setFirstDueDate(LocalDate firstDueDate) { this.firstDueDate = firstDueDate; }
+    /** Conditions explicites avancées (sans produit). */
+    public SimulationRequest(Long productId, BigDecimal principal, BigDecimal annualNominalRate,
+                             Integer termMonths, AmortizationType amortizationType,
+                             Integer gracePeriodMonths, Currency currency, LocalDate firstDueDate) {
+        this(productId, principal, annualNominalRate, termMonths, amortizationType,
+                gracePeriodMonths, null, null, null, null, currency, firstDueDate);
+    }
 }
