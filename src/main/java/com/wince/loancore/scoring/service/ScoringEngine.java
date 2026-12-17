@@ -1,146 +1,108 @@
 package com.wince.loancore.scoring.service;
 
+import com.wince.loancore.scoring.domain.FactorEvaluation;
+import com.wince.loancore.scoring.domain.ScorecardDefinition;
+import com.wince.loancore.scoring.domain.ScoringContext;
 import com.wince.loancore.scoring.domain.ScoringFactor;
-import com.wince.loancore.scoring.domain.ScoreResult;
+import com.wince.loancore.scoring.domain.ScoringFactors;
+import com.wince.loancore.scoring.domain.ScoringInputs;
 import java.math.BigDecimal;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
-/** Moteur de scoring explicable. */
+/**
+ * Moteur de scoring explicable (F-L5) : déterministe (RG-SCO-07,
+ * CA-SCO-02), knock-outs d'abord (RG-SCO-01), grade A–E (RG-SCO-04),
+ * recommandation (RG-SCO-05), mode dégradé (RG-SCO-08).
+ * Pur (sans Spring ni base) : testable par tableaux de profils (CA-SCO-01).
+ */
 public class ScoringEngine {
 
-    private final List<ScoringFactor> facteursActifs;
-    private final Map<String, Integer> knockOutMap; // motif -> code KO
-    private final Map<String, String> facteursLibres; // nom facteur -> description
+    private final List<ScoringFactor> factors;
 
-    public ScoringEngine(List<ScoringFactor> facteurs, Map<String, Integer> koMap, Map<String, String> libres) {
-        this.facteursActifs = facteurs;
-        this.knockOutMap = koMap;
-        this.facteursLibres = libres;
+    public ScoringEngine(List<ScoringFactor> factors) {
+        this.factors = List.copyOf(factors);
     }
 
-    /** Calculer le score complet à partir des entrées. */
-    public Map<String, Object> calculerScore(Map<String, Object> entrees) {
-        // 1. Vérifier les knock-outs en premier (RG-SCO-01)
-        for (ScoringFactor facteur : facteursActifs) {
-            if (facteur.isKnockOut()) {
-                Object input = entrees.get(facteur.getName());
-                if (input != null) {
-                    ScoreResult result = facteur.evaluate(input);
-                    // Si le facteur est un KO et que les conditions sont remplies,
-                    // retourner immédiatement le résultat de rejet
-                    Map<String, Object> resultat = new LinkedHashMap<>();
-                    resultat.put("score", 0);
-                    resultat.put("grade", "E");
-                    resultat.put("recommendation", "AUTO_REJECT");
-                    resultat.put("motif_principal", facteur.getName() + " : " + result.getMotif());
-                    resultat.put("knockOut", true);
-                    resultat.put("code_ko", facteur.getName());
-                    return resultat;
-                }
-            }
+    public ScoringEngine() {
+        this(ScoringFactors.all());
+    }
+
+    /** Résultat complet d'une évaluation. */
+    public record Outcome(
+            int score,
+            String grade,
+            String recommendation,
+            List<FactorEvaluation> evaluations,
+            List<String> reasonCodes,
+            List<String> knockouts,
+            boolean degraded,
+            BigDecimal debtToIncomeAfter) {
+    }
+
+    /**
+     * @param requestedAmount     montant demandé
+     * @param autoApprovalMax     plafond d'auto-approbation du produit (null = jamais)
+     * @param maxEligibleAmount   capacité max au plafond DTI produit (null si indéterminée)
+     */
+    public Outcome evaluate(ScoringInputs inputs, ScorecardDefinition definition, ScoringContext context,
+                            BigDecimal requestedAmount, BigDecimal autoApprovalMax,
+                            BigDecimal maxEligibleAmount) {
+        List<String> knockouts = KnockoutEvaluator.evaluate(context);
+        boolean degraded = !inputs.behaviorAvailable();
+
+        List<FactorEvaluation> evaluations = new ArrayList<>();
+        int total = 0;
+        for (ScoringFactor factor : factors) {
+            ScorecardDefinition.FactorDef def = definition.factor(factor.code());
+            FactorEvaluation evaluation = degraded && factor.dependsOnBehavior()
+                    ? FactorEvaluation.unavailable(factor.code(), def.maxPoints())
+                    : factor.evaluate(inputs, def);
+            evaluations.add(evaluation);
+            total += evaluation.points();
         }
 
-        // 2. Calculer les points de chaque facteur (RG-SCO-02 à RG-SCO-03)
-        int totalPoints = 0;
-        Map<String, ScoreResult> résultatsFacteurs = new LinkedHashMap<>();
-        List<String> motifsPrincipaux = new ArrayList<>();
+        String grade = total >= 800 ? "A" : total >= 650 ? "B" : total >= 500 ? "C"
+                : total >= 350 ? "D" : "E";
 
-        for (ScoringFactor facteur : facteursActifs) {
-            if (!facteur.isKnockOut()) {
-                Object input = entrees.get(facteur.getName());
-                if (input != null) {
-                    ScoreResult result = facteur.evaluate(input);
-                    totalPoints += result.getPoints();
-                    résultatsFacteurs.put(facteur.getName(), result);
+        boolean counterProposal = maxEligibleAmount != null
+                && requestedAmount != null
+                && requestedAmount.compareTo(maxEligibleAmount) > 0;
 
-                    // Collecter les 3 motifs principaux (RG-SCO-07)
-                    // On prend les facteurs avec les plus grands points
-                    motifsPrincipaux.add(facteur.getName() + " : " + result.getTranche());
-                }
-            }
-        }
-
-        // Trier les motifs par points décroissants et prendre les 3
-        motifsPrincipaux.sort((a, b) -> {
-            // Extraire les points du motif (simplifié)
-            return Integer.compare(extrairePoints(a), extrairePoints(b));
-        });
-
-        // Ne garder que les 3 premiers
-        if (motifsPrincipaux.size() > 3) {
-            motifsPrincipaux = motifsPrincipaux.subList(0, 3);
-        }
-
-        // 3. Déterminer le grade et la recommandation (RG-SCO-04 à RG-SCO-05)
-        String grade;
-        String recommendation = "AUTO_APPROVE";
-        boolean autoApprove = false;
-
-        if (totalPoints >= 800) {
-            grade = "A";
-            // AUTO_APPROVE si montant ≤ auto_approval_max_amount
-            autoApprove = true;
-        } else if (totalPoints >= 650) {
-            grade = "B";
-            autoApprove = true; // avec vérification montant
-        } else if (totalPoints >= 500) {
-            grade = "C";
-            recommendation = "MANUAL_REVIEW";
-        } else if (totalPoints >= 350) {
-            grade = "D";
-            recommendation = "MANUAL_REVIEW";
-        } else {
-            grade = "E";
+        String recommendation;
+        if (!knockouts.isEmpty() || "E".equals(grade)) {
             recommendation = "AUTO_REJECT";
+        } else if (degraded || counterProposal) {
+            recommendation = "MANUAL_REVIEW";
+        } else if (("A".equals(grade) || "B".equals(grade))
+                && autoApprovalMax != null
+                && requestedAmount != null
+                && requestedAmount.compareTo(autoApprovalMax) <= 0) {
+            recommendation = "AUTO_APPROVE";
+        } else {
+            recommendation = "MANUAL_REVIEW";
         }
 
-        // Si grade A/B et montant trop élevé, rétrograder la recommandation
-        // (à intégrer avec le service de vérification montant)
-
-        // 4. Construire le résultat (RG-SCO-07)
-        Map<String, Object> resultat = new LinkedHashMap<>();
-        resultat.put("score", totalPoints);
-        resultat.put("grade", grade);
-        resultat.put("recommendation", recommendation != null ? recommendation : "AUTO_APPROVE");
-        resultat.put("knockOut", false);
-
-        // 3 motifs principaux en langage clair
-        List<String> motifsFinal = new ArrayList<>();
-        for (int i = 0; i < motifsPrincipaux.size(); i++) {
-            motifsFinal.add(motifsPrincipaux.get(i));
+        // Motifs principaux : les facteurs les plus faibles d'abord (RG-SCO-07).
+        List<String> reasons = new ArrayList<>(knockouts);
+        evaluations.stream()
+                .sorted(Comparator.comparingInt(
+                        (FactorEvaluation e) -> e.maxPoints() - e.points()).reversed())
+                .limit(3)
+                .forEach(e -> reasons.add(e.code() + " (" + e.points() + "/" + e.maxPoints()
+                        + ") : " + e.band()));
+        if (degraded) {
+            reasons.add("DEGRADED-FINCORE");
         }
-        // Compléter avec des motifs génériques si moins de 3
-        while (motifsFinal.size() < 3) {
-            motifsFinal.add("Facteur évalué");
+        if (counterProposal) {
+            reasons.add("COUNTER_PROPOSAL");
         }
-        resultat.put("reason_codes", motifsFinal);
-
-        // Détails par facteur (pour rejouabilité / rescore)
-        Map<String, Object> facteursDetails = new LinkedHashMap<>();
-        for (Map.Entry<String, ScoreResult> entry : résultatsFacteurs.entrySet()) {
-            Map<String, Object> détail = new LinkedHashMap<>();
-            détail.put("valeur_entrée", entry.getKey());
-            détail.put("tranche", entry.getValue().getTranche());
-            détail.put("points", entry.getValue().getPoints());
-            facteursDetails.put(entry.getKey(), détail);
+        if ("D".equals(grade) && knockouts.isEmpty()) {
+            reasons.add("SUPERVISOR_REVIEW_REQUIRED");
         }
-        resultat.put("facteurs", facteursDetails);
 
-        return resultat;
-    }
-
-    /** Extraire les points d'un motif (aide au tri). */
-    private int extrairePoints(String motif) {
-        // Recherche de motifs "XX points" ou "XX %"
-        try {
-            java.util.regex.Pattern p = java.util.regex.Pattern.compile("(\\d+)\\s*(points|%)");
-            java.util.regex.Matcher m = p.matcher(motif);
-            if (m.find()) {
-                return Integer.parseInt(m.group(1));
-            }
-        } catch (Exception e) {
-            // ignore
-        }
-        return 0;
+        return new Outcome(total, grade, recommendation, List.copyOf(evaluations),
+                List.copyOf(reasons), knockouts, degraded, inputs.debtToIncomeAfter());
     }
 }

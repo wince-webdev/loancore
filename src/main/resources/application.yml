@@ -53,6 +53,12 @@ loancore:
   core-banking:
     # URL interne de FinCore (utilisée à partir des phases d'intégration).
     base-url: ${FINCORE_BASE_URL:http://localhost:8080}
+    # Compte technique SERVICE FinCore (RG-AUTH-04) — jamais en dur.
+    service-email: ${FINCORE_SERVICE_EMAIL:loancore-service@fincore.local}
+    service-password: ${FINCORE_SERVICE_PASSWORD:}
+  storage:
+    # Documents clients (RG-APP-03) : volume Docker en compose, ./storage en local.
+    documents-path: ${LOANCORE_DOCUMENTS_PATH:./storage/documents}
 
 # =====================================================================
 # Actuator — santé / métriques (liveness & readiness pour Docker)

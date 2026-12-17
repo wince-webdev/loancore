@@ -1,215 +1,123 @@
 package com.wince.loancore.simulation.service;
 
-import com.wince.loancore.simulation.domain.Installment;
+import com.wince.loancore.admin.infrastructure.SystemParamRepository;
+import com.wince.loancore.product.domain.AmortizationType;
+import com.wince.loancore.product.domain.Product;
+import com.wince.loancore.product.infrastructure.ProductRepository;
+import com.wince.loancore.shared.domain.Currency;
+import com.wince.loancore.shared.domain.ErrorCode;
+import com.wince.loancore.shared.domain.LoanCoreException;
 import com.wince.loancore.simulation.domain.SimulationRequest;
 import com.wince.loancore.simulation.domain.SimulationResponse;
-import com.wince.loancore.shared.domain.Currency;
-import org.springframework.stereotype.Service;
+import com.wince.loancore.simulation.domain.SimulationTerms;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-/** Service de simulation mathématique de crédit. */
+/**
+ * Orchestre une simulation (F-L3) : résolution des conditions (produit ou
+ * saisie explicite), contrôle des bornes du produit (CA-PRD-01) et du
+ * plafond d'usure (RG-SIM-07), puis délégation au calculateur pur.
+ *
+ * <p>Aucune écriture en base : la simulation ne persiste rien.</p>
+ */
 @Service
+@Transactional(readOnly = true)
 public class SimulationService {
 
-    private static final int CURRENCY_SCALE_XOF = 0;
-    private static final RoundingMode ROUND_HALF_UP = RoundingMode.HALF_UP;
+    static final String USURY_CAP_KEY = "usury_rate_cap";
 
-    /** ---------- Formule de l'annuité ---------- */
-    /**
-     * A = P × i / (1 − (1 + i)^(−n))
-     * où i = taux_periodique (déjà divisé par 12 si annuel),
-     * n = nombre d'échéances.
-     * Retourne la mensualité arrondie à l'échelle de la devise.
-     */
-    public BigDecimal calculateAnnuity(BigDecimal principal, BigDecimal periodicRate, int periods) {
-        // (1 + i)^n
-        BigDecimal onePlusI = BigDecimal.ONE.add(periodicRate);
-        BigDecimal onePlusIPowN = onePlusI.pow(periods);
-        // 1 / (1 + i)^n
-        BigDecimal reciprocal = BigDecimal.ONE.divide(onePlusIPowN, 8, ROUND_HALF_UP);
-        // 1 − 1/(1+i)^n
-        BigDecimal oneMinusRecip = BigDecimal.ONE.subtract(reciprocal);
-        // P × i / (1 − 1/(1+i)^n)
-        BigDecimal numerator = principal.multiply(periodicRate);
-        BigDecimal annuity = numerator.divide(oneMinusRecip, 8, ROUND_HALF_UP);
-        // Arrondir à l'échelle de la devise (0 pour XOF, 2 pour EUR/USD)
-        int scale = Currency.XOF.scale(); // par défaut XOF
-        return annuity.setScale(scale, ROUND_HALF_UP);
+    private final ProductRepository productRepository;
+    private final SystemParamRepository systemParams;
+    private final Clock clock;
+
+    public SimulationService(ProductRepository productRepository,
+                             SystemParamRepository systemParams, Clock clock) {
+        this.productRepository = productRepository;
+        this.systemParams = systemParams;
+        this.clock = clock;
     }
 
-    /** Taux periodique mensuel à partir du taux annuel nominal. */
-    public BigDecimal periodicRate(BigDecimal annualRate) {
-        return annualRate.divide(BigDecimal.valueOf(12), 8, ROUND_HALF_UP);
-    }
-
-    /** ---------- Tableau d'amortissement (ANNUITY) ---------- */
+    /** Simule un crédit et rejette si le TEG dépasse le plafond d'usure. */
     public SimulationResponse simulate(SimulationRequest request) {
-        BigDecimal principal = request.getCapital();
-        BigDecimal annualRate = request.getTauxAnnuelNominal();
-        int periods = request.getDureeMois();
-        String type = request.getTypeAmortissement();
-        int grace = request.getGracePeriodMonths();
-        BigDecimal feesPercent = request.getFraisDossierPercent();
-        BigDecimal insurancePercent = request.getAssuranceAnnualPercent();
-
-        SimulationResponse response = new SimulationResponse();
-        response.setCapital(principal);
-        response.setTauxAnnuelNominal(annualRate);
-        response.setDureeMois(periods);
-        response.setTypeAmortissement(type);
-
-        BigDecimal i = periodicRate(annualRate); // taux mensuel
-
-        // Frais de dossier (unique, début)
-        BigDecimal originationFee = BigDecimal.ZERO;
-        if (feesPercent != null && !feesPercent.equals(BigDecimal.ZERO)) {
-            originationFee = principal.multiply(feesPercent)
-                    .divide(new BigDecimal("100"), CURRENCY_SCALE_XOF + 2, ROUND_HALF_UP);
-        }
-
-        // Mensualité de base (capital + intérêts), avant assurance/frais
-        BigDecimal basePayment = calculateAnnuity(principal, i, periods);
-
-        // Assurance mensuelle = P × taux_annuel_assurance / 12
-        BigDecimal monthlyInsurance = BigDecimal.ZERO;
-        if (insurancePercent != null && !insurancePercent.equals(BigDecimal.ZERO)) {
-            monthlyInsurance = principal.multiply(insurancePercent)
-                    .divide(BigDecimal.valueOf(12), 8, ROUND_HALF_UP);
-        }
-
-        // Générer le tableau d'amortissement
-        List<Installment> schedule = new ArrayList<>();
-        BigDecimal remainingCapital = principal;
-        BigDecimal totalInterest = BigDecimal.ZERO;
-        BigDecimal totalPrincipalPaid = BigDecimal.ZERO;
-
-        // Date de première échéance : par défaut 1 mois après décaissement
-        LocalDate dueDate = request.getFirstDueDate();
-        if (dueDate == null) {
-            dueDate = LocalDate.now().plusMonths(1);
-        }
-
-        for (int k = 1; k <= periods; k++) {
-            Installment inst = new Installment();
-            inst.setNumber(k);
-
-            // Intérêt de période = capital_restant × i, arrondi à l'échelle devise
-            BigDecimal interest = remainingCapital.multiply(i)
-                    .setScale(Currency.XOF.scale(), ROUND_HALF_UP);
-
-            BigDecimal principalPortion;
-            BigDecimal feePortion = BigDecimal.ZERO;
-            BigDecimal insurancePortion = monthlyInsurance;
-
-            if ("ANNUITY".equals(type)) {
-                // Portion capital = mensualité − intérêt
-                principalPortion = basePayment.subtract(interest);
-                // Première échéance : frais de dossier
-                if (k == 1) {
-                    feePortion = originationFee;
-                }
-            } else if ("CONSTANT_PRINCIPAL".equals(type)) {
-                // Capital constant = principal / periods
-                BigDecimal capitalPerPeriod = principal.divide(BigDecimal.valueOf(periods), 8, ROUND_HALF_UP);
-                principalPortion = capitalPerPeriod;
-                interest = remainingCapital.multiply(i)
-                        .setScale(Currency.XOF.scale(), ROUND_HALF_UP);
-            } else {
-                // BULLET: uniquement intérêts périodiques, capital à l'échéance finale
-                principalPortion = BigDecimal.ZERO;
-                interest = remainingCapital.multiply(i)
-                        .setScale(Currency.XOF.scale(), ROUND_HALF_UP);
-            }
-
-            // Pour ANNUITY : ajuster la dernière échéance pour solder exactement
-            if ("ANNUITY".equals(type) && k == periods) {
-                // S'assurer que la portion capital ne dépasse pas le restant
-                if (principalPortion.compareTo(remainingCapital) > 0) {
-                    principalPortion = remainingCapital;
-                }
-                // L'intérêt est déjà calculé sur remainingCapital avant soustraction
-            }
-
-            // Mise à jour du capital restant
-            BigDecimal newRemaining = remainingCapital.subtract(principalPortion);
-            // Si on est à la dernière échéance, s'assurer que remaining = 0
-            if (k == periods) {
-                newRemaining = BigDecimal.ZERO;
-            }
-
-            // Montant total de l'échéance
-            BigDecimal totalDue = basePayment.add(insurancePortion).add(feePortion);
-            // Pour la dernière échéance, ajuster par l'écartement
-            if (k == periods) {
-                BigDecimal capitalPaidSoFar = totalPrincipalPaid.add(principalPortion);
-                BigDecimal discrepancy = principal.subtract(capitalPaidSoFar);
-                totalDue = totalDue.add(discrepancy);
-            }
-
-            inst.setPrincipalDue(principalPortion);
-            inst.setInterestDue(interest);
-            inst.setInsuranceDue(insurancePortion);
-            inst.setFeeDue(feePortion);
-            inst.setTotalDue(totalDue.setScale(Currency.XOF.scale(), ROUND_HALF_UP));
-
-            // Capital restant après ce paiement
-            inst.setCapitalRemainingEnd(newRemaining);
-            inst.setCapitalRemainingBegin(remainingCapital);
-
-            // Mise à jour traçante
-            remainingCapital = newRemaining;
-            totalPrincipalPaid = totalPrincipalPaid.add(principalPortion);
-            totalInterest = totalInterest.add(interest);
-
-            inst.setStatus("PENDING");
-
-            schedule.add(inst);
-
-            // Date échéance suivante
-            dueDate = dueDate.plusMonths(1);
-        }
-
-        response.setTableauAmortissement(schedule);
-
-        // CalculsRésumé
-        response.setTotalInterets(totalInterest);
-        BigDecimal totalInterestAndFees = totalInterest.add(originationFee);
-        response.setMontantTotalCredit(principal.add(totalInterestAndFees));
-        // TEG approximation : taux nominal + frais + assurance effectifs
-        BigDecimal teg = annualRate;
-        if (feesPercent != null) {
-            teg = teg.add(feesPercent.divide(new BigDecimal("100"), 8, ROUND_HALF_UP));
-        }
-        if (insurancePercent != null) {
-            teg = teg.add(insurancePercent.divide(new BigDecimal("100"), 8, ROUND_HALF_UP));
-        }
-        response.setTeg(teg.setScale(8, ROUND_HALF_UP));
-
-        // Date de fin : date de première échéance + (périodes - 1) mois
-        LocalDate firstDue = (request.getFirstDueDate() != null) ? request.getFirstDueDate() : LocalDate.now().plusMonths(1);
-        LocalDate dateFin = firstDue.plusMonths(periods - 1);
-        response.setDateFin(dateFin);
-
+        SimulationTerms terms = resolve(request);
+        SimulationResponse response = AmortizationCalculator.compute(terms);
+        checkUsury(response);
         return response;
     }
 
-    /** Simuler avec différé (grace_period_months). */
-    public SimulationResponse simulateWithGrace(SimulationRequest request) {
-        // Pour l'instant, renvoie la simulation normale
-        // Le différé sera implémenté plus tard : pendant le différé, seuls intérêts dus
-        return simulate(request);
+    /** Compare jusqu'à 3 scénarios côte à côte (RG-SIM-09). */
+    public List<SimulationResponse> compare(List<SimulationRequest> scenarios) {
+        if (scenarios == null || scenarios.isEmpty() || scenarios.size() > 3) {
+            throw new LoanCoreException(ErrorCode.VALIDATION_FAILED,
+                    "La comparaison accepte entre 1 et 3 scénarios.");
+        }
+        return scenarios.stream().map(this::simulate).toList();
     }
 
-    /** Comparer jusqu'à 3 scénarios (RG-SIM-09). */
-    public List<SimulationResponse> compare(List<SimulationRequest> scenarios) {
-        List<SimulationResponse> results = new ArrayList<>();
-        for (SimulationRequest sc : scenarios) {
-            results.add(simulate(sc));
+    private SimulationTerms resolve(SimulationRequest r) {
+        Currency currency = r.currency() != null ? r.currency() : Currency.XOF;
+        LocalDate firstDue = r.firstDueDate() != null ? r.firstDueDate()
+                : LocalDate.now(clock).plusMonths(1);
+        int grace = r.gracePeriodMonths() != null ? r.gracePeriodMonths() : 0;
+
+        if (r.productId() != null) {
+            Product p = productRepository.findById(r.productId())
+                    .orElseThrow(() -> new LoanCoreException(ErrorCode.RESOURCE_NOT_FOUND,
+                            "Produit introuvable : " + r.productId()));
+            if (!p.isActive()) {
+                throw new LoanCoreException(ErrorCode.VALIDATION_FAILED,
+                        "Le produit " + p.getCode() + " n'est plus commercialisé.");
+            }
+            if (r.termMonths() == null) {
+                throw new LoanCoreException(ErrorCode.VALIDATION_FAILED,
+                        "termMonths est obligatoire pour simuler un produit.");
+            }
+            if (r.principal().compareTo(p.getMinAmount()) < 0 || r.principal().compareTo(p.getMaxAmount()) > 0) {
+                throw new LoanCoreException(ErrorCode.AMOUNT_OUT_OF_RANGE,
+                        "Le montant " + r.principal() + " est hors des bornes du produit " + p.getCode()
+                                + " [" + p.getMinAmount() + " ; " + p.getMaxAmount() + "].",
+                        Map.of("minAmount", p.getMinAmount(), "maxAmount", p.getMaxAmount()));
+            }
+            if (r.termMonths() < p.getMinTermMonths() || r.termMonths() > p.getMaxTermMonths()) {
+                throw new LoanCoreException(ErrorCode.TERM_OUT_OF_RANGE,
+                        "La durée " + r.termMonths() + " mois est hors des bornes du produit " + p.getCode()
+                                + " [" + p.getMinTermMonths() + " ; " + p.getMaxTermMonths() + "] mois.",
+                        Map.of("minTermMonths", p.getMinTermMonths(), "maxTermMonths", p.getMaxTermMonths()));
+            }
+            Currency productCurrency = Currency.valueOf(p.getCurrency());
+            BigDecimal fee = AmortizationCalculator.originationFee(r.principal(),
+                    p.getOriginationFeePercent(), p.getOriginationFeeMin(), p.getOriginationFeeMax(),
+                    productCurrency.scale());
+            return new SimulationTerms(r.principal(), p.getAnnualNominalRate(), r.termMonths(),
+                    p.getAmortizationType(), p.getGracePeriodMonths(), fee,
+                    p.getInsuranceAnnualPercent() != null ? p.getInsuranceAnnualPercent() : BigDecimal.ZERO,
+                    productCurrency, firstDue);
         }
-        return results;
+
+        Currency explicitCurrency = currency;
+        BigDecimal feePercent = r.originationFeePercent() != null ? r.originationFeePercent() : BigDecimal.ZERO;
+        BigDecimal fee = AmortizationCalculator.originationFee(r.principal(), feePercent,
+                r.originationFeeMin(), r.originationFeeMax(), explicitCurrency.scale());
+        return new SimulationTerms(r.principal(), r.annualNominalRate(), r.termMonths(),
+                r.amortizationType() != null ? r.amortizationType() : AmortizationType.ANNUITY,
+                grace, fee,
+                r.insuranceAnnualPercent() != null ? r.insuranceAnnualPercent() : BigDecimal.ZERO,
+                explicitCurrency, firstDue);
+    }
+
+    /** RG-SIM-07 : un TEG au-delà du plafond paramétré rejette l'offre. */
+    private void checkUsury(SimulationResponse response) {
+        systemParams.decimalValue(USURY_CAP_KEY).ifPresent(cap -> {
+            if (response.teg().compareTo(cap) > 0) {
+                throw new LoanCoreException(ErrorCode.USURY_CAP_EXCEEDED,
+                        "Le TEG de " + response.teg() + " dépasse le plafond d'usure de " + cap + ".",
+                        Map.of("teg", response.teg(), "usuryRateCap", cap));
+            }
+        });
     }
 }

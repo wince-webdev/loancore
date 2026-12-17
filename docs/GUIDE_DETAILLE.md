@@ -265,3 +265,175 @@ la partie `:from IS NULL` produit un paramètre **non typé** ; PostgreSQL refus
 - [x] Audit de tous les appels internes (rôle `SERVICE`)
 - [x] Tests CA-L0-01 / CA-L0-02 écrits
 - [x] Tests exécutés au vert (Docker opérationnel — 9/9, puis `verify` 140/140)
+
+---
+
+## Phase L1 — Squelette, sécurité JWT, socle technique
+
+### 1. Objectif
+Démarrer LoanCore comme service Spring Boot 4 autonome qui **valide** les JWT émis par FinCore (il n'émet jamais de jeton), avec Flyway seul propriétaire du schéma et un premier test de sécurité vert.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Squelette Boot 4.1.2 / Java 25 | `pom.xml`, `LoanCoreApplication.java` | même stack que FinCore |
+| Resource Server JWT | `shared/infrastructure/JwtConfig.java`, `SecurityConfig.java` | signature HS256 partagée, claim `role` → `ROLE_*`, 401/403 en `problem+json` |
+| Socle | `shared/domain/{Money,Rate,Currency,ErrorCode,LoanCoreException}.java`, `ClockConfig`, `CorrelationIdFilter`, `GlobalExceptionHandler` | argent en `BigDecimal`, erreurs RFC 9457 |
+| Flyway V1 | `db/migration/V1__init_technical_schema.sql` | tables transverses : `job_run`, `idempotency_record`, `outbox_event`, `audit_log` |
+| Docker | `Dockerfile`, `docker-compose.yml`, `.env.example` | FinCore + 2 bases + LoanCore (8081) |
+
+### 3. Vérifier
+```powershell
+docker info
+.\mvnw.cmd verify   # SecurityRulesTest : health public, 401 sans jeton, 403 non, jeton falsifié rejeté
+```
+
+### 4. Pièges
+- Spring Security 7 : déclarer explicitement `jwt(...)` sur le resource server, sinon `Jwt and Opaque Token are the only supported formats`.
+- `ddl-auto: validate` : toute entité JPA sans table Flyway correspondante fait échouer le démarrage (utile, mais à connaître).
+
+---
+
+## Phase L2 — Produits + simulation et mathématiques financières
+
+### 1. Objectif
+Catalogue de produits versionné (RG-PRD-01/02) et moteur de simulation **exact au franc près** : 3 modes d'amortissement, différé, frais clampés, assurance, TEG par bisection, plafond d'usure — chaque formule écrite d'abord dans `docs/FORMULES.md`, puis testée avec les vecteurs CA-SIM-01..04.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Migration V3 + seed | `db/migration/V3__create_product_tables.sql` | `loan_product` (unique `code+valid_from`), `system_param`, 4 produits de l'annexe A, `usury_rate_cap = 0.30` (démonstration) |
+| Calculateur pur | `simulation/service/AmortizationCalculator.java` | annuité/capital constant/in fine, différé, clamp des frais, dates ancrées, TEG bisection |
+| Service | `simulation/service/SimulationService.java` | résolution produit/explicite, bornes CA-PRD-01, usure RG-SIM-07 |
+| Produits | `product/application/ProductService.java`, `product/api/{ProductController,AdminProductController,ProductDtos}.java` | GET `/api/v1/products` ; POST/PUT `/api/v1/admin/products` ADMIN, modification = nouvelle version |
+| Simulation API | `simulation/api/SimulationController.java` | POST `/api/v1/simulations` + `/compare` (max 3) |
+| Formules | `docs/FORMULES.md` | toutes les formules + exemple chiffré à la main (3 mois) |
+| Paramètres | `admin/domain/SystemParam.java`, `admin/infrastructure/SystemParamRepository.java` | lecture des paramètres système |
+
+### 3. Points clés à savoir expliquer
+- **Dernière échéance ajustée** : Σ capital = principal exactement, jamais d'écart d'arrondi perdu (RG-SIM-03, testé sur 200 combinaisons).
+- **TEG ≠ taux nominal** : même sans frais, TEG = (1+i)^12 − 1 = 12,68 % pour 12 % nominal (taux *effectif* annuel). Avec frais 1 % + assurance 0,6 % : ≈ 16,06 % (CA-SIM-02).
+- Les frais de dossier ne sont **pas** une échéance : déduits du net versé au client, ils entrent dans le TEG via `P − frais`.
+- Dates depuis l'ancre : `firstDueDate.plusMonths(k)` — 31 janv. → 28 févr. → **31 mars** (ne pas enchaîner les `plusMonths`).
+
+### 4. Commandes
+```powershell
+docker info                                   # Testcontainers a besoin du démon Docker
+.\mvnw.cmd -q -Dtest=AmortizationCalculatorTest test   # CA-SIM-01..04 (unitaire, rapide)
+.\mvnw.cmd verify                             # tout : 25 tests (unitaire + Testcontainers + MockMvc)
+```
+
+### 5. Tests L2
+- `AmortizationCalculatorTest` (8) : CA-SIM-01 (annuité 88 849, Σ intérêts 66 186), CA-SIM-02 (TEG ≈ 16,06 %, PV de contrôle = 990 000), CA-SIM-03 (200 combinaisons, Σ capital exact), CA-SIM-04 (fin de mois + bissextile), capital constant, bullet, différé, clamp des frais.
+- `SimulationAndProductsApiTest` (6) : seed visible via l'API, simulation par produit, `AMOUNT_OUT_OF_RANGE`/`TERM_OUT_OF_RANGE`, `USURY_CAP_EXCEEDED` (422), compare ≤ 3, ADMIN crée / CUSTOMER 403.
+
+### 6. Pièges rencontrés
+1. **Contexte Spring cassé par un repo L3 préexistant** : `LoanApplicationRepository.findByStatusAndRecent` utilisait `la.created_at` (colonne SQL, pas un attribut JPQL) et `CURRENT_DATE() - 30` invalide → *tous* les tests d'intégration échouaient au chargement du contexte. Corrigé en `la.createdAt >= :since` (paramètre `LocalDateTime`). À retenir : lire le **premier** `Caused by` dans `target/surefire-reports/*.txt`.
+2. **Deux attentes de test fausses, code juste** : TEG sans frais = 12,68 % (effectif) et non 12 % ; dernier intérêt en capital constant = 100 (10 000 × 1 %) et non 10. Toujours recalculer à la main avant de « corriger » le code.
+3. `@Valid` sur `List<>` déprécié (HV000271) → `List<@Valid SimulationRequest>`.
+
+### 7. Questions d'entretien
+- *Pourquoi la dernière échéance est-elle ajustée ?* Pour que Σ capital = principal au franc près malgré les arrondis mensuels.
+- *Comment calculez-vous le TEG ?* Bisection sur le taux mensuel qui actualise les échéances au net perçu (P − frais), puis (1+r)^12 − 1.
+- *Pourquoi un produit modifié crée-t-il une nouvelle ligne ?* Les prêts déjà accordés gardent leurs conditions d'origine ; l'historique reste traçable.
+
+### 8. État de sortie L2
+- [x] Produits seedés (annexe A) + `system_param` (usure démo 0.30)
+- [x] Simulation 3 modes + différé + frais clampés + assurance, TEG bisection, usure
+- [x] Endpoints du catalogue §9 sous `/api/v1`, DTO `record`, erreurs RFC 9457
+- [x] CA-SIM-01..04 verts — `docs/FORMULES.md` à jour
+- [x] `./mvnw verify` : **25/25 tests, BUILD SUCCESS**
+
+> Reste pour L3 : refonte complète du module `application` (encore un squelette non testé : scoring codé en dur, `==` sur les statuts, pas de service ni de DTO). La migration `loan_product` est en place pour les vérifications de bornes/KYC à la création de demande.
+
+---
+
+## Phase L3 — Demande de crédit et workflow
+
+### 1. Objectif
+Refondre le module `application` en un vrai workflow : brouillon → soumission (instantané KYC figé depuis FinCore) → revue → décision à quatre yeux, avec pièces jointes hachées SHA-256 et machine à états impossible à contourner.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Migration V4 | `db/migration/V4__create_application_workflow_tables.sql` | `loan_application` conforme §7.2 (UUID, `NUMERIC(19,4)`, statuts par CHECK), `application_document`, `scoring_result` immuable (trigger), index partiel « une demande active par produit » |
+| Machine à états | `application/domain/ApplicationStatus.java` | transitions autorisées uniquement ; sinon `ILLEGAL_STATE_TRANSITION` (409) |
+| Workflow | `application/application/ApplicationService.java` | création/édition, documents, soumission, revue, complément, préparation, décision, expiration 15 j |
+| Intégration FinCore | `integration/domain/CoreBankingGateway.java` + `integration/infrastructure/{HttpCoreBankingGateway,ServiceTokenProvider,FinCoreRestClientConfig}.java` | port + adaptateur `RestClient` (timeouts 2s/5s), jeton SERVICE par login `/api/v1/auth/login` mis en cache |
+| Audit | `compliance/.../AuditWriter.java` | chaque action du workflow journalisée dans la même transaction |
+| API | `application/api/{ApplicationController,ApplicationDtos}.java` | `/api/v1/applications` (§9), rôles par `@PreAuthorize`, client tiré du JWT `sub` |
+
+### 3. Règles appliquées, point par point
+- **RG-APP-01** : comptes vérifiés via FinCore (propriétaire = client, `ACTIVE`, devise = produit) à la création si renseignés, obligatoirement à la soumission.
+- **RG-APP-02** : à la soumission, instantané KYC + date de naissance figés depuis FinCore ; dossier non modifiable ensuite (sauf NEEDS_INFO).
+- **RG-APP-03** : PDF/JPEG/PNG, 5 Mo max, SHA-256 calculé par le serveur, fichier stocké sous `storage/documents/{id}/`.
+- **RG-APP-05** : `prepared_by ≠ decided_by` (décideur ≠ préparateur) → `403 SEPARATION_OF_DUTIES_VIOLATION` ; montant > `supervisor_threshold_amount` (5 000 000) → `CREDIT_MANAGER` exigé (`403 SUPERVISOR_APPROVAL_REQUIRED`).
+- **RG-APP-06/07** : refus motivé obligatoire (DTO + service + CHECK base) ; NEEDS_INFO > 15 jours → `EXPIRED` (scheduler quotidien idempotent).
+- **RG-APP-08** : une demande active par client/produit (contrôle service + index partiel en base).
+- **RG-INT-04** : aucun appel FinCore dans une transaction ouverte — lectures hors transaction, écritures en `TransactionTemplate`.
+
+### 4. Pièges rencontrés
+1. **`CHAR(64)` vs `varchar`** : Hibernate (`ddl-auto: validate`) refuse `String` pour une colonne `CHAR`. → `VARCHAR(64)` + CHECK regex hexadécimal dans la migration.
+2. **JSONB en `String`** : sans `@JdbcTypeCode(SqlTypes.JSON)`, PostgreSQL refuse `character varying → jsonb` (« column details is of type jsonb »). → annotation sur `AuditLog.details` et les 3 champs de `ScoringResult`.
+3. **Rejet sans motif → 500** : l'@AssertTrue sur le record n'a pas été déclenché ; la contrainte CHECK a pris le relais en 500. → triple garde DTO + service + base, le service renvoie proprement 400.
+4. **request-info depuis SUBMITTED** : la machine à états ne l'autorisait pas (seulement depuis UNDER_REVIEW). → transition `SUBMITTED → NEEDS_INFO` ajoutée (l'officier peut demander un complément dès la file).
+
+### 5. Tests L3 (14 nouveaux)
+- `ApplicationStatusTest` (3, unitaire) : transitions légales/illégales, ensemble actif = index partiel.
+- `ApplicationWorkflowApiTest` (11, Testcontainers + faux FinCore `@Primary`) : brouillon→soumission+snapshot, non-propriétaire → 404, KYC insuffisant → 422, montant hors bornes, compte d'autrui, documents (SHA-256 vérifié, 6 Mo et `.exe` refusés — **CA-APP-03**), doublon actif → 409, **CA-APP-01** quatre-yeux, **CA-APP-02** seuil superviseur (6 000 000), refus motivé, aller-retour NEEDS_INFO + expiration.
+
+### 6. Vérifier
+```powershell
+docker info
+.\mvnw.cmd verify   # 39 tests : L2 (14) + sécurité/socle (11) + L3 (14)
+```
+
+### 7. État de sortie L3
+- [x] Workflow complet testé de bout en bout via l'API
+- [x] `applyScoringOutcome()` prêt pour brancher le moteur en L4 (SUBMITTED → SCORED → APPROVED/AUTO_REJECTED/UNDER_REVIEW)
+- [x] `./mvnw verify` : **39/39, BUILD SUCCESS**
+
+> Non fait volontairement : le scoring automatique et le endpoint `rescore` (phase L4, F-L5) ; la résilience complète du client FinCore retry/circuit-breaker (L5, F-L11) ; l'obligation de pièces par produit (RG-APP-03, liste par produit non spécifiée en annexe — à définir en L4 avec le scoring).
+
+---
+
+## Phase L4 — Scoring explicable
+
+### 1. Objectif
+Brancher le vrai moteur de décision à la soumission : knock-outs, grille versionnée sur 1000 points (annexe B), recommandation argumentée, contre-proposition de montant, mode dégradé si FinCore tombe — le tout persistant un résultat immuable et rejouable.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Migration V5 | `db/migration/V5__create_scorecard_tables.sql` | `scorecard_version` + grille v1 JSON seedée (ACTIVE) |
+| Port comportement | `integration/.../HttpCoreBankingGateway.java` (+ `behaviorSummary`) | `GET /internal/accounts/{id}/behavior-summary?months=6` |
+| Facteurs Strategy | `scoring/domain/{ScoringFactor,ScoringFactors,FactorCode,ScoringInputs,FactorEvaluation,ScorecardDefinition}.java` | 11 facteurs, bandes lues depuis le JSON de la version active |
+| Moteur | `scoring/service/{ScoringEngine,KnockoutEvaluator}.java` | KO d'abord, grade A–E, recommandation, motifs ordonnés, dégradé |
+| Service | `scoring/service/ScoringService.java` | entrées (demande+simulation+FinCore), DTI, montant éligible dichotomique, persistance immuable, transitions SUBMITTED→SCORED→cible |
+| Grilles admin | `scoring/application/ScorecardService.java`, `scoring/api/ScorecardController.java` | GET/POST `/api/v1/admin/scorecards`, POST `/{id}/activate` (ADMIN) |
+| Rescore | `ApplicationController.rescore` | POST `/api/v1/applications/{id}/rescore` : nouveau résultat, ancien intact |
+| Doc | `docs/SCORING.md`, `docs/FORMULES.md` §10 | grille, KO, DTI, dégradé, exemples |
+
+### 3. À savoir expliquer
+- **Déterminisme** : le moteur est pur (entrées typées → outcome) ; les tests rejouent 15+ profils et vérifient l'identité de deux exécutions (CA-SCO-01/02).
+- **Pattern Strategy** : un facteur = une classe ; ajouter un facteur ne touche ni le moteur ni les autres (RG-SCO-09). Les points viennent du JSON versionné, pas du code.
+- **Dégradé ≠ rejeté** : sans FinCore, les 5 facteurs comportementaux sont `UNAVAILABLE`, la recommandation est forcée en revue manuelle avec `DEGRADED-FINCORE` (RG-SCO-08).
+- **Contre-proposition** : si le montant dépasse la capacité (DTI > 33 % au pas de 10 000), `max_eligible_amount` est calculé par dichotomie et le motif `COUNTER_PROPOSAL` est émis (CA-SCO-04).
+
+### 4. Pièges rencontrés
+1. **`setScale(4)` sans mode d'arrondi** dans l'affichage des valeurs de facteurs → `ArithmeticException: Rounding necessary`, rattrapée silencieusement par le filet « scoring en échec » (dossiers restés SUBMITTED). Diagnostic via le log WARN du service. → `setScale(4, HALF_UP)`. Leçon : un filet qui avale les exceptions doit toujours logger — c'est lui qui a permis le diagnostic.
+2. **« INFORMEL » contient « FORMEL »** : le mapping emploi classait les informels en indépendants formels (+25 pts). → tester `INFORMEL` en premier.
+3. **DTO grille en `String`** : le client envoie un objet JSON, pas une chaîne échapée → 400. → le DTO admin accepte un `JsonNode`.
+
+### 5. Vérifier
+```powershell
+docker info
+.\mvnw.cmd verify   # 63 tests : +18 moteur (CA-SCO-01/02) +6 API scoring (CA-SCO-03/04, dégradé, KO âge)
+```
+
+### 6. État de sortie L4
+- [x] Scoring automatique à la soumission, résultat immuable, rescore rejouable
+- [x] Grille versionnée seedée + admin (activation sans réécriture des anciens résultats)
+- [x] `./mvnw verify` : **63/63, BUILD SUCCESS**
+
+> Reporté : `KO-ACTIVE-DEFAULT`/`KO-DPD` et le facteur historique réels (besoin des prêts, L6) ; pièces obligatoires par produit (non spécifiées au cahier) ; résilience complète FinCore (L5).
