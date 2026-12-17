@@ -345,3 +345,52 @@ docker info                                   # Testcontainers a besoin du démo
 - [x] `./mvnw verify` : **25/25 tests, BUILD SUCCESS**
 
 > Reste pour L3 : refonte complète du module `application` (encore un squelette non testé : scoring codé en dur, `==` sur les statuts, pas de service ni de DTO). La migration `loan_product` est en place pour les vérifications de bornes/KYC à la création de demande.
+
+---
+
+## Phase L3 — Demande de crédit et workflow
+
+### 1. Objectif
+Refondre le module `application` en un vrai workflow : brouillon → soumission (instantané KYC figé depuis FinCore) → revue → décision à quatre yeux, avec pièces jointes hachées SHA-256 et machine à états impossible à contourner.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Migration V4 | `db/migration/V4__create_application_workflow_tables.sql` | `loan_application` conforme §7.2 (UUID, `NUMERIC(19,4)`, statuts par CHECK), `application_document`, `scoring_result` immuable (trigger), index partiel « une demande active par produit » |
+| Machine à états | `application/domain/ApplicationStatus.java` | transitions autorisées uniquement ; sinon `ILLEGAL_STATE_TRANSITION` (409) |
+| Workflow | `application/application/ApplicationService.java` | création/édition, documents, soumission, revue, complément, préparation, décision, expiration 15 j |
+| Intégration FinCore | `integration/domain/CoreBankingGateway.java` + `integration/infrastructure/{HttpCoreBankingGateway,ServiceTokenProvider,FinCoreRestClientConfig}.java` | port + adaptateur `RestClient` (timeouts 2s/5s), jeton SERVICE par login `/api/v1/auth/login` mis en cache |
+| Audit | `compliance/.../AuditWriter.java` | chaque action du workflow journalisée dans la même transaction |
+| API | `application/api/{ApplicationController,ApplicationDtos}.java` | `/api/v1/applications` (§9), rôles par `@PreAuthorize`, client tiré du JWT `sub` |
+
+### 3. Règles appliquées, point par point
+- **RG-APP-01** : comptes vérifiés via FinCore (propriétaire = client, `ACTIVE`, devise = produit) à la création si renseignés, obligatoirement à la soumission.
+- **RG-APP-02** : à la soumission, instantané KYC + date de naissance figés depuis FinCore ; dossier non modifiable ensuite (sauf NEEDS_INFO).
+- **RG-APP-03** : PDF/JPEG/PNG, 5 Mo max, SHA-256 calculé par le serveur, fichier stocké sous `storage/documents/{id}/`.
+- **RG-APP-05** : `prepared_by ≠ decided_by` (décideur ≠ préparateur) → `403 SEPARATION_OF_DUTIES_VIOLATION` ; montant > `supervisor_threshold_amount` (5 000 000) → `CREDIT_MANAGER` exigé (`403 SUPERVISOR_APPROVAL_REQUIRED`).
+- **RG-APP-06/07** : refus motivé obligatoire (DTO + service + CHECK base) ; NEEDS_INFO > 15 jours → `EXPIRED` (scheduler quotidien idempotent).
+- **RG-APP-08** : une demande active par client/produit (contrôle service + index partiel en base).
+- **RG-INT-04** : aucun appel FinCore dans une transaction ouverte — lectures hors transaction, écritures en `TransactionTemplate`.
+
+### 4. Pièges rencontrés
+1. **`CHAR(64)` vs `varchar`** : Hibernate (`ddl-auto: validate`) refuse `String` pour une colonne `CHAR`. → `VARCHAR(64)` + CHECK regex hexadécimal dans la migration.
+2. **JSONB en `String`** : sans `@JdbcTypeCode(SqlTypes.JSON)`, PostgreSQL refuse `character varying → jsonb` (« column details is of type jsonb »). → annotation sur `AuditLog.details` et les 3 champs de `ScoringResult`.
+3. **Rejet sans motif → 500** : l'@AssertTrue sur le record n'a pas été déclenché ; la contrainte CHECK a pris le relais en 500. → triple garde DTO + service + base, le service renvoie proprement 400.
+4. **request-info depuis SUBMITTED** : la machine à états ne l'autorisait pas (seulement depuis UNDER_REVIEW). → transition `SUBMITTED → NEEDS_INFO` ajoutée (l'officier peut demander un complément dès la file).
+
+### 5. Tests L3 (14 nouveaux)
+- `ApplicationStatusTest` (3, unitaire) : transitions légales/illégales, ensemble actif = index partiel.
+- `ApplicationWorkflowApiTest` (11, Testcontainers + faux FinCore `@Primary`) : brouillon→soumission+snapshot, non-propriétaire → 404, KYC insuffisant → 422, montant hors bornes, compte d'autrui, documents (SHA-256 vérifié, 6 Mo et `.exe` refusés — **CA-APP-03**), doublon actif → 409, **CA-APP-01** quatre-yeux, **CA-APP-02** seuil superviseur (6 000 000), refus motivé, aller-retour NEEDS_INFO + expiration.
+
+### 6. Vérifier
+```powershell
+docker info
+.\mvnw.cmd verify   # 39 tests : L2 (14) + sécurité/socle (11) + L3 (14)
+```
+
+### 7. État de sortie L3
+- [x] Workflow complet testé de bout en bout via l'API
+- [x] `applyScoringOutcome()` prêt pour brancher le moteur en L4 (SUBMITTED → SCORED → APPROVED/AUTO_REJECTED/UNDER_REVIEW)
+- [x] `./mvnw verify` : **39/39, BUILD SUCCESS**
+
+> Non fait volontairement : le scoring automatique et le endpoint `rescore` (phase L4, F-L5) ; la résilience complète du client FinCore retry/circuit-breaker (L5, F-L11) ; l'obligation de pièces par produit (RG-APP-03, liste par produit non spécifiée en annexe — à définir en L4 avec le scoring).
