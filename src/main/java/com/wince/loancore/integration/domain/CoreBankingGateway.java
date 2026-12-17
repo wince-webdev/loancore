@@ -25,4 +25,13 @@ public interface CoreBankingGateway {
     Optional<CustomerSnapshot> findCustomer(UUID customerId);
 
     Optional<AccountSnapshot> findAccount(UUID accountId);
+
+    /** Comportement d'un compte sur la période (RG-L0-07, calculé par FinCore depuis le grand livre). */
+    record BehaviorSummary(long accountAgeMonths, java.math.BigDecimal averageDailyBalance,
+                           java.math.BigDecimal totalCredits, int monthsWithRecurringCredit,
+                           java.math.BigDecimal creditsRegularity, long insufficientFundsRefusals) {
+    }
+
+    /** Résumé comportemental ; lève `CORE_BANKING_UNAVAILABLE` si FinCore est injoignable (mode dégradé L4). */
+    BehaviorSummary behaviorSummary(UUID accountId, int months);
 }

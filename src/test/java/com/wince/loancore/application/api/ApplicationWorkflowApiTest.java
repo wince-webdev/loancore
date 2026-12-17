@@ -145,7 +145,9 @@ class ApplicationWorkflowApiTest {
         mockMvc.perform(post("/api/v1/applications/" + appId + "/submit")
                         .header(HttpHeaders.AUTHORIZATION, bearer(c.id(), "CUSTOMER")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("SUBMITTED"))
+                // L4 : la soumission déclenche le scoring ; sans comportement FinCore
+                // enregistré, le mode dégradé force la revue manuelle (UNDER_REVIEW).
+                .andExpect(jsonPath("$.status").value("UNDER_REVIEW"))
                 .andExpect(jsonPath("$.kycLevelSnapshot").value("LEVEL_2"));
 
         // RG-APP-02 : une fois soumise, la demande n'est plus modifiable par le client.
@@ -263,10 +265,7 @@ class ApplicationWorkflowApiTest {
 
         UUID officer = UUID.randomUUID();
         UUID manager = UUID.randomUUID();
-        mockMvc.perform(post("/api/v1/applications/" + appId + "/start-review")
-                        .header(HttpHeaders.AUTHORIZATION, bearer(officer, "LOAN_OFFICER")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("UNDER_REVIEW"));
+        // Le scoring automatique (mode dégradé) a déjà placé le dossier en UNDER_REVIEW.
 
         mockMvc.perform(post("/api/v1/applications/" + appId + "/prepare-decision")
                         .header(HttpHeaders.AUTHORIZATION, bearer(officer, "LOAN_OFFICER"))
@@ -301,9 +300,6 @@ class ApplicationWorkflowApiTest {
         UUID officer1 = UUID.randomUUID();
         UUID officer2 = UUID.randomUUID();
         UUID manager = UUID.randomUUID();
-        mockMvc.perform(post("/api/v1/applications/" + appId + "/start-review")
-                        .header(HttpHeaders.AUTHORIZATION, bearer(officer1, "LOAN_OFFICER")))
-                .andExpect(status().isOk());
         mockMvc.perform(post("/api/v1/applications/" + appId + "/prepare-decision")
                         .header(HttpHeaders.AUTHORIZATION, bearer(officer1, "LOAN_OFFICER"))
                         .contentType(MediaType.APPLICATION_JSON)
@@ -331,9 +327,6 @@ class ApplicationWorkflowApiTest {
         String appId = createDraft(c, productId("PERSO-STD"), 1_000_000, 12);
         submit(c, appId);
         UUID officer = UUID.randomUUID();
-        mockMvc.perform(post("/api/v1/applications/" + appId + "/start-review")
-                        .header(HttpHeaders.AUTHORIZATION, bearer(officer, "LOAN_OFFICER")))
-                .andExpect(status().isOk());
 
         mockMvc.perform(post("/api/v1/applications/" + appId + "/decision")
                         .header(HttpHeaders.AUTHORIZATION, bearer(UUID.randomUUID(), "CREDIT_MANAGER"))

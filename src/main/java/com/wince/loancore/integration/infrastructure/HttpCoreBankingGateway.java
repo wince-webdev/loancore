@@ -87,6 +87,24 @@ public class HttpCoreBankingGateway implements CoreBankingGateway {
         }
     }
 
+    @Override
+    public BehaviorSummary behaviorSummary(UUID accountId, int months) {
+        record BehaviorJson(UUID accountId, int months, long accountAgeMonths,
+                            BigDecimal averageDailyBalance, BigDecimal totalCredits,
+                            int monthsWithRecurringCredit, BigDecimal creditsRegularity,
+                            long insufficientFundsRefusals) {
+        }
+        BehaviorJson json = get("/api/v1/internal/accounts/{id}/behavior-summary?months=" + months,
+                accountId, BehaviorJson.class);
+        if (json == null) {
+            throw new LoanCoreException(ErrorCode.CORE_BANKING_UNAVAILABLE,
+                    "Résumé comportemental introuvable côté FinCore pour le compte " + accountId);
+        }
+        return new BehaviorSummary(json.accountAgeMonths(), json.averageDailyBalance(),
+                json.totalCredits(), json.monthsWithRecurringCredit(), json.creditsRegularity(),
+                json.insufficientFundsRefusals());
+    }
+
     private String correlationId() {
         String id = MDC.get(CorrelationIdFilter.MDC_KEY);
         return id != null ? id : "unknown";

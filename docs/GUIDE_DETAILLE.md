@@ -394,3 +394,46 @@ docker info
 - [x] `./mvnw verify` : **39/39, BUILD SUCCESS**
 
 > Non fait volontairement : le scoring automatique et le endpoint `rescore` (phase L4, F-L5) ; la résilience complète du client FinCore retry/circuit-breaker (L5, F-L11) ; l'obligation de pièces par produit (RG-APP-03, liste par produit non spécifiée en annexe — à définir en L4 avec le scoring).
+
+---
+
+## Phase L4 — Scoring explicable
+
+### 1. Objectif
+Brancher le vrai moteur de décision à la soumission : knock-outs, grille versionnée sur 1000 points (annexe B), recommandation argumentée, contre-proposition de montant, mode dégradé si FinCore tombe — le tout persistant un résultat immuable et rejouable.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Migration V5 | `db/migration/V5__create_scorecard_tables.sql` | `scorecard_version` + grille v1 JSON seedée (ACTIVE) |
+| Port comportement | `integration/.../HttpCoreBankingGateway.java` (+ `behaviorSummary`) | `GET /internal/accounts/{id}/behavior-summary?months=6` |
+| Facteurs Strategy | `scoring/domain/{ScoringFactor,ScoringFactors,FactorCode,ScoringInputs,FactorEvaluation,ScorecardDefinition}.java` | 11 facteurs, bandes lues depuis le JSON de la version active |
+| Moteur | `scoring/service/{ScoringEngine,KnockoutEvaluator}.java` | KO d'abord, grade A–E, recommandation, motifs ordonnés, dégradé |
+| Service | `scoring/service/ScoringService.java` | entrées (demande+simulation+FinCore), DTI, montant éligible dichotomique, persistance immuable, transitions SUBMITTED→SCORED→cible |
+| Grilles admin | `scoring/application/ScorecardService.java`, `scoring/api/ScorecardController.java` | GET/POST `/api/v1/admin/scorecards`, POST `/{id}/activate` (ADMIN) |
+| Rescore | `ApplicationController.rescore` | POST `/api/v1/applications/{id}/rescore` : nouveau résultat, ancien intact |
+| Doc | `docs/SCORING.md`, `docs/FORMULES.md` §10 | grille, KO, DTI, dégradé, exemples |
+
+### 3. À savoir expliquer
+- **Déterminisme** : le moteur est pur (entrées typées → outcome) ; les tests rejouent 15+ profils et vérifient l'identité de deux exécutions (CA-SCO-01/02).
+- **Pattern Strategy** : un facteur = une classe ; ajouter un facteur ne touche ni le moteur ni les autres (RG-SCO-09). Les points viennent du JSON versionné, pas du code.
+- **Dégradé ≠ rejeté** : sans FinCore, les 5 facteurs comportementaux sont `UNAVAILABLE`, la recommandation est forcée en revue manuelle avec `DEGRADED-FINCORE` (RG-SCO-08).
+- **Contre-proposition** : si le montant dépasse la capacité (DTI > 33 % au pas de 10 000), `max_eligible_amount` est calculé par dichotomie et le motif `COUNTER_PROPOSAL` est émis (CA-SCO-04).
+
+### 4. Pièges rencontrés
+1. **`setScale(4)` sans mode d'arrondi** dans l'affichage des valeurs de facteurs → `ArithmeticException: Rounding necessary`, rattrapée silencieusement par le filet « scoring en échec » (dossiers restés SUBMITTED). Diagnostic via le log WARN du service. → `setScale(4, HALF_UP)`. Leçon : un filet qui avale les exceptions doit toujours logger — c'est lui qui a permis le diagnostic.
+2. **« INFORMEL » contient « FORMEL »** : le mapping emploi classait les informels en indépendants formels (+25 pts). → tester `INFORMEL` en premier.
+3. **DTO grille en `String`** : le client envoie un objet JSON, pas une chaîne échapée → 400. → le DTO admin accepte un `JsonNode`.
+
+### 5. Vérifier
+```powershell
+docker info
+.\mvnw.cmd verify   # 63 tests : +18 moteur (CA-SCO-01/02) +6 API scoring (CA-SCO-03/04, dégradé, KO âge)
+```
+
+### 6. État de sortie L4
+- [x] Scoring automatique à la soumission, résultat immuable, rescore rejouable
+- [x] Grille versionnée seedée + admin (activation sans réécriture des anciens résultats)
+- [x] `./mvnw verify` : **63/63, BUILD SUCCESS**
+
+> Reporté : `KO-ACTIVE-DEFAULT`/`KO-DPD` et le facteur historique réels (besoin des prêts, L6) ; pièces obligatoires par produit (non spécifiées au cahier) ; résilience complète FinCore (L5).

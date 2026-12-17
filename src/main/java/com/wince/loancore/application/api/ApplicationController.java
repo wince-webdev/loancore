@@ -41,10 +41,13 @@ public class ApplicationController {
 
     private final ApplicationService service;
     private final ScoringResultRepository scoringResults;
+    private final com.wince.loancore.scoring.service.ScoringService scoringService;
 
-    public ApplicationController(ApplicationService service, ScoringResultRepository scoringResults) {
+    public ApplicationController(ApplicationService service, ScoringResultRepository scoringResults,
+                                 com.wince.loancore.scoring.service.ScoringService scoringService) {
         this.service = service;
         this.scoringResults = scoringResults;
+        this.scoringService = scoringService;
     }
 
     @Operation(summary = "Créer un brouillon", description = "CUSTOMER uniquement (RG-APP-01)")
@@ -115,6 +118,18 @@ public class ApplicationController {
         return new ScoringView(result.getId(), result.getScore(), result.getGrade(),
                 result.getRecommendation(), result.getReasonCodes(), result.getKnockouts(),
                 result.getComputedAt());
+    }
+
+    @Operation(summary = "Relancer le scoring",
+            description = "Crée un nouveau résultat immuable sans écraser l'ancien (RG-SCO-07)")
+    @PostMapping("/{id}/rescore")
+    @PreAuthorize("hasAnyRole('LOAN_OFFICER','CREDIT_MANAGER')")
+    public ScoringView rescore(Authentication auth, @PathVariable UUID id) {
+        service.getFor(actor(auth), id); // contrôle d'appartenance / de rôle
+        var run = scoringService.rescore(id);
+        var r = run.result();
+        return new ScoringView(r.getId(), r.getScore(), r.getGrade(), r.getRecommendation(),
+                r.getReasonCodes(), r.getKnockouts(), r.getComputedAt());
     }
 
     @Operation(summary = "Prendre en charge une demande soumise (revue manuelle)")

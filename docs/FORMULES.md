@@ -118,3 +118,18 @@ P = 300 000 XOF, 12 %/an (i = 1 %), 3 mois ANNUITY, assurance 0,6 %/an
 | 3 | 100 996 | 1 010 | 100 996 | 150 | 102 156 | 0 |
 
 Σ capital = 300 000 ✔ · Σ intérêts = 6 020 · coût total = 6 020 + 450 + 5 000 = 11 470.
+
+## 10. Taux d'endettement et capacité (scoring, L4 — RG-SCO-06)
+
+```
+DTI = (autres charges mensuelles + échéance totale du nouveau prêt) / revenu net mensuel
+```
+
+- knock-out `KO-DTI` si DTI > plafond dur (`dti_hard_cap`, 50 % par défaut) ;
+- **montant maximal éligible** : plus grand multiple du pas (10 000 XOF)
+  dont le DTI ≤ plafond produit (`dti_product_cap`, 33 % par défaut),
+  l'échéance étant recalculée par le moteur de simulation pour chaque
+  candidat (recherche dichotomique) ;
+- exemple : revenu 300 000, charges 0, échéance visée 130 600 →
+  DTI = 43,5 % (< 50 %, pas de KO) mais > 33 % → contre-proposition au
+  montant dont l'échéance ≤ 99 000 (33 % × 300 000).

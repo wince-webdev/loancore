@@ -22,17 +22,35 @@ public class FakeCoreBankingGatewayConfig {
     public static class FakeGateway implements CoreBankingGateway {
         final Map<UUID, CustomerSnapshot> customers = new ConcurrentHashMap<>();
         final Map<UUID, AccountSnapshot> accounts = new ConcurrentHashMap<>();
+        final Map<UUID, BehaviorSummary> behaviors = new ConcurrentHashMap<>();
+        public volatile boolean failBehavior;
 
-        void reset() {
+        public void reset() {
             customers.clear();
             accounts.clear();
+            behaviors.clear();
+            failBehavior = false;
         }
 
-        void registerCustomer(UUID id, String kycLevel) {
-            customers.put(id, new CustomerSnapshot(id, LocalDate.of(1990, 1, 1), kycLevel, "VERIFIED", true));
+        public void registerCustomer(UUID id, String kycLevel) {
+            registerCustomer(id, kycLevel, LocalDate.of(1990, 1, 1));
         }
 
-        UUID registerAccount(UUID customerId, String currency, String status) {
+        public void registerCustomer(UUID id, String kycLevel, LocalDate birthDate) {
+            customers.put(id, new CustomerSnapshot(id, birthDate, kycLevel, "VERIFIED", true));
+        }
+
+        public void setBehavior(UUID accountId, BehaviorSummary summary) {
+            behaviors.put(accountId, summary);
+        }
+
+        /** Résumé comportemental « excellent » (solde moyen 6× l'échéance, entrées régulières…). */
+        public BehaviorSummary excellentBehavior() {
+            return new BehaviorSummary(36, new BigDecimal("600000"), new BigDecimal("6000000"),
+                    6, new BigDecimal("0.10"), 0);
+        }
+
+        public UUID registerAccount(UUID customerId, String currency, String status) {
             UUID accountId = UUID.randomUUID();
             accounts.put(accountId, new AccountSnapshot(accountId, customerId, currency, status, new BigDecimal("5000000")));
             return accountId;
@@ -47,9 +65,19 @@ public class FakeCoreBankingGatewayConfig {
         public Optional<AccountSnapshot> findAccount(UUID accountId) {
             return Optional.ofNullable(accounts.get(accountId));
         }
+
+        @Override
+        public BehaviorSummary behaviorSummary(UUID accountId, int months) {
+            if (failBehavior) {
+                throw new com.wince.loancore.shared.domain.LoanCoreException(
+                        com.wince.loancore.shared.domain.ErrorCode.CORE_BANKING_UNAVAILABLE,
+                        "FinCore simulé en panne (test)");
+            }
+            return behaviors.get(accountId); // null = pas de comportement enregistré → mode dégradé
+        }
     }
 
-    static final FakeGateway GATEWAY = new FakeGateway();
+    public static final FakeGateway GATEWAY = new FakeGateway();
 
     @Bean
     @Primary

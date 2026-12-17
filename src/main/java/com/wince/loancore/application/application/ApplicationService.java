@@ -52,8 +52,8 @@ import org.springframework.web.multipart.MultipartFile;
  * regroupées dans des unités {@link TransactionTemplate} explicites.</p>
  *
  * <p>Le scoring automatique (SUBMITTED → SCORED, F-L5) est branché en L4
- * via {@link #applyScoringOutcome} ; en L3, un officier peut prendre le
- * relais manuel ({@link #startReview}).</p>
+ * via {@link ScoringPort} (implémenté par le module scoring) ; un officier
+ * peut aussi prendre le relais manuel ({@link #startReview}).</p>
  */
 @Service
 public class ApplicationService {
@@ -76,6 +76,7 @@ public class ApplicationService {
     private final Clock clock;
     private final Path documentsPath;
     private final TransactionTemplate tx;
+    private final ScoringPort scoringPort;
 
     public ApplicationService(LoanApplicationRepository applications,
                               ApplicationDocumentRepository documents,
@@ -85,6 +86,7 @@ public class ApplicationService {
                               AuditWriter audit,
                               Clock clock,
                               PlatformTransactionManager transactionManager,
+                              ScoringPort scoringPort,
                               @Value("${loancore.storage.documents-path:./storage/documents}") String documentsPath) {
         this.applications = applications;
         this.documents = documents;
@@ -94,6 +96,7 @@ public class ApplicationService {
         this.audit = audit;
         this.clock = clock;
         this.tx = new TransactionTemplate(transactionManager);
+        this.scoringPort = scoringPort;
         this.documentsPath = Path.of(documentsPath);
     }
 
@@ -262,8 +265,9 @@ public class ApplicationService {
                     Map.of("requiredKycLevel", product.getMinKycLevel(), "actualKycLevel", snapshot.kycLevel()));
         }
 
+        ApplicationResponse submitted;
         try {
-            return tx.execute(status -> {
+            submitted = tx.execute(status -> {
                 LoanApplication fresh = applications.findById(id).orElseThrow();
                 if (applications.existsByCustomerIdAndProductIdAndStatusIn(
                         fresh.getCustomerId(), fresh.getProductId(), ApplicationStatus.activeStatuses())
@@ -290,6 +294,14 @@ public class ApplicationService {
             throw new LoanCoreException(ErrorCode.ACTIVE_APPLICATION_EXISTS,
                     "Vous avez déjà une demande active pour ce produit.");
         }
+        if (!resubmittingAfterInfo) {
+            // RG-APP-04 : la soumission déclenche le scoring automatique (L4).
+            // Hors transaction (RG-INT-04) ; en cas d'échec le dossier reste
+            // SUBMITTED et un officier peut le prendre en charge manuellement.
+            scoringPort.onSubmitted(id);
+            return getFor(customer, id);
+        }
+        return submitted;
     }
 
     // ── Instruction & décision (RG-APP-05/06) ──────────────────────────
@@ -402,36 +414,6 @@ public class ApplicationService {
         });
     }
 
-    // ── Point d'entrée scoring L4 ──────────────────────────────────────
-
-    /**
-     * Applique le résultat du moteur de scoring (branché en L4, F-L5) :
-     * AUTO_APPROVE → APPROVED, AUTO_REJECT → AUTO_REJECTED, sinon UNDER_REVIEW.
-     */
-    public ApplicationResponse applyScoringOutcome(UUID id, String recommendation) {
-        return tx.execute(status -> {
-            LoanApplication app = applications.findById(id).orElseThrow(() -> notFound(id));
-            app.transitionTo(ApplicationStatus.SCORED);
-            ApplicationStatus target = switch (recommendation) {
-                case "AUTO_APPROVE" -> ApplicationStatus.APPROVED;
-                case "AUTO_REJECT" -> ApplicationStatus.AUTO_REJECTED;
-                default -> ApplicationStatus.UNDER_REVIEW;
-            };
-            app.transitionTo(target);
-            if (target == ApplicationStatus.APPROVED) {
-                app.setDecision(Decision.APPROVED);
-                app.setApprovedAmount(app.getRequestedAmount());
-                app.setApprovedTermMonths(app.getRequestedTermMonths());
-                app.setDecidedAt(clock.instant());
-                app.setDecisionReason("Auto-approbation scoring");
-            }
-            LoanApplication saved = applications.save(app);
-            audit.write("APPLICATION_SCORED_" + recommendation, null, "SYSTEM",
-                    "LoanApplication", saved.getId(), "{\"recommendation\":\"" + recommendation + "\"}");
-            return ApplicationResponse.from(saved);
-        });
-    }
-
     // ── Lectures & expiration ──────────────────────────────────────────
 
     public ApplicationResponse getFor(Actor actor, UUID id) {
@@ -532,6 +514,11 @@ public class ApplicationService {
                     "Devise du compte (" + account.currency() + ") différente de la devise du produit ("
                             + product.getCurrency() + ").");
         }
+    }
+
+    /** Rang comparable des niveaux KYC (LEVEL_1 &lt; LEVEL_2 &lt; LEVEL_3) — réutilisé par le scoring (L4). */
+    public static int kycRankPub(String level) {
+        return kycRank(level);
     }
 
     static int kycRank(String level) {
