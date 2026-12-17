@@ -38,6 +38,9 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
     /** Trouver un produit par type et actif. */
     List<Product> findByTypeAndActiveTrue(ProductType type);
 
+    /** Une version de ce code existe-t-elle déjà à cette date ? (versionnage RG-PRD-01) */
+    boolean existsByCodeAndValidFrom(String code, java.time.LocalDate validFrom);
+
     /** Trouver les produits non archivés (active et valid_from <= maintenant). */
     @Query("SELECT p FROM Product p WHERE p.active = true AND p.validFrom <= CURRENT_DATE")
     List<Product> findCurrentActiveProducts();
