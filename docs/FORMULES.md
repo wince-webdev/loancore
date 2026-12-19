@@ -134,68 +134,119 @@ DTI = (autres charges mensuelles + Ã©chÃ©ance totale du nouveau prÃªt) / revenu 
   DTI = 43,5 % (< 50 %, pas de KO) mais > 33 % â†’ contre-proposition au
   montant dont l'Ã©chÃ©ance â‰¤ 99 000 (33 % Ã— 300 000).
 
-## 11. Allocation d'un remboursement (L6 — RG-REP-02)
+## 11. Allocation d'un remboursement (L6 â€” RG-REP-02)
 
 ```
-pour chaque échéance non soldée, par numéro croissant :
-    pénalités ? assurance ? intérêts ? capital
-montant restant sur l'échéance suivante dès qu'une composante est soldée
+pour chaque Ã©chÃ©ance non soldÃ©e, par numÃ©ro croissant :
+    pÃ©nalitÃ©s â†’ assurance â†’ intÃ©rÃªts â†’ capital
+montant restant sur l'Ã©chÃ©ance suivante dÃ¨s qu'une composante est soldÃ©e
 ```
 
-Chaque composante est plafonnée à son reste dû (`dû - payé`, jamais négatif) :
-`S allocations = montant payé` exactement, et un paiement partiel laisse
-l'échéance `PARTIALLY_PAID`.
+Chaque composante est plafonnÃ©e Ã  son reste dÃ» (`dÃ» - payÃ©`, jamais nÃ©gatif) :
+`Î£ allocations = montant payÃ©` exactement, et un paiement partiel laisse
+l'Ã©chÃ©ance `PARTIALLY_PAID`.
 
-**Exemple (CA-REP-01)** — échéance n° 1 : capital 78 849, intérêts 10 000,
-pénalité 500 ; échéance n° 2 : capital 80 000, intérêts 9 000. Paiement
+**Exemple (CA-REP-01)** â€” Ã©chÃ©ance nÂ° 1 : capital 78 849, intÃ©rÃªts 10 000,
+pÃ©nalitÃ© 500 ; Ã©chÃ©ance nÂ° 2 : capital 80 000, intÃ©rÃªts 9 000. Paiement
 **100 000** :
 
-| Échéance | Pénalité | Assurance | Intérêts | Capital |
+| Ã‰chÃ©ance | PÃ©nalitÃ© | Assurance | IntÃ©rÃªts | Capital |
 |---|---:|---:|---:|---:|
 | 1 | 500 | 0 | 10 000 | 78 849 |
 | 2 | 0 | 0 | 9 000 | 1 651 |
 
-Échéance 1 soldée (89 349), excédent 10 651 imputé à l'échéance 2.
+Ã‰chÃ©ance 1 soldÃ©e (89 349), excÃ©dent 10 651 imputÃ© Ã  l'Ã©chÃ©ance 2.
 
-## 12. Pénalité de retard (L6 — RG-COL-02)
+## 12. PÃ©nalitÃ© de retard (L6 â€” RG-COL-02)
 
 ```
 jours imputables   = jours de retard - penalty_grace_days   (si > 0)
-pénalité cible     = échu impayé × taux journalier × jours imputables
-pénalité due       = min(cible, échu impayé × late_penalty_cap_percent)
-delta enregistré   = pénalité due - déjà accumulée          (si > 0)
+pÃ©nalitÃ© cible     = Ã©chu impayÃ© Ã— taux journalier Ã— jours imputables
+pÃ©nalitÃ© due       = min(cible, Ã©chu impayÃ© Ã— late_penalty_cap_percent)
+delta enregistrÃ©   = pÃ©nalitÃ© due - dÃ©jÃ  accumulÃ©e          (si > 0)
 ```
 
-- **Pas d'anatocisme** : la base est l'échu impayé (capital + intérêts +
-  assurance + frais restants), jamais les pénalités déjà accumulées.
-- La cible est **recalculée** à chaque exécution : un jour non traité est
-  rattrapé le lendemain ; une même journée ne peut pas être comptée deux fois
-  (référence `PEN-{échéance}-{date}` + `job_run`).
-- Plafond calculé en arrondi **DOWN** pour ne jamais le dépasser.
+- **Pas d'anatocisme** : la base est l'Ã©chu impayÃ© (capital + intÃ©rÃªts +
+  assurance + frais restants), jamais les pÃ©nalitÃ©s dÃ©jÃ  accumulÃ©es.
+- La cible est **recalculÃ©e** Ã  chaque exÃ©cution : un jour non traitÃ© est
+  rattrapÃ© le lendemain ; une mÃªme journÃ©e ne peut pas Ãªtre comptÃ©e deux fois
+  (rÃ©fÃ©rence `PEN-{Ã©chÃ©ance}-{date}` + `job_run`).
+- Plafond calculÃ© en arrondi **DOWN** pour ne jamais le dÃ©passer.
 
-**Exemple** — échu 89 349, taux 0,1 %/j, grâce 3 j, plafond 10 %, J = 10 :
+**Exemple** â€” Ã©chu 89 349, taux 0,1 %/j, grÃ¢ce 3 j, plafond 10 %, J = 10 :
 
-- jours imputables = 7 ; cible = 89 349 × 0,001 × 7 = 625,443 ? **625**
-- plafond = 89 349 × 0,10 = **8 934** (atteint vers J = 103, puis stable)
+- jours imputables = 7 ; cible = 89 349 Ã— 0,001 Ã— 7 = 625,443 â†’ **625**
+- plafond = 89 349 Ã— 0,10 = **8 934** (atteint vers J = 103, puis stable)
 
-## 13. PAR, balance âgée et provisions (L6 — RG-RPT-02/03/04)
+## 13. PAR, balance Ã¢gÃ©e et provisions (L6 â€” RG-RPT-02/03/04)
 
 ```
-encours total   = S capital restant dû des prêts ACTIVE + DEFAULTED
-PAR30 (resp. 90) = encours des prêts dont DPD > 30 (resp. 90) / encours total
-provision classe = encours de la classe × provision_rate_<CLASSE>
+encours total   = Î£ capital restant dÃ» des prÃªts ACTIVE + DEFAULTED
+PAR30 (resp. 90) = encours des prÃªts dont DPD > 30 (resp. 90) / encours total
+provision classe = encours de la classe Ã— provision_rate_<CLASSE>
 ```
 
-Balance âgée : tranches `0`, `1-30`, `31-60`, `61-90`, `>90` sur le DPD.
-Taux de provision (paramétrables, V7) : 1 %, 5 %, 25 %, 50 %, 100 %.
+Balance Ã¢gÃ©e : tranches `0`, `1-30`, `31-60`, `61-90`, `>90` sur le DPD.
+Taux de provision (paramÃ©trables, V7) : 1 %, 5 %, 25 %, 50 %, 100 %.
 
 **Exemple (CA-RPT-01)** :
 
-| Prêt | Encours | DPD | Classe | Provision |
+| PrÃªt | Encours | DPD | Classe | Provision |
 |---|---:|---:|---|---:|
 | A | 1 000 000 | 0 | PERFORMING | 10 000 |
 | B | 500 000 | 45 | SUBSTANDARD | 125 000 |
 | C | 300 000 | 100 | LOSS | 300 000 |
 
-Encours total = **1 800 000** · PAR30 = 800 000 / 1 800 000 = **44,4444 %**
-· PAR90 = 300 000 / 1 800 000 = **16,6667 %** · provisions = **435 000**.
+Encours total = **1 800 000** Â· PAR30 = 800 000 / 1 800 000 = **44,4444 %**
+Â· PAR90 = 300 000 / 1 800 000 = **16,6667 %** Â· provisions = **435 000**.
+
+## 14. Devis de solde et recalcul d'Ã©chÃ©ancier (L8 â€” RG-EAR-01/03)
+
+```
+intÃ©rÃªts courus = capital restant Ã— taux annuel Ã— jours30/360 / 360
+indemnitÃ©       = min(taux anticipÃ© du produit Ã— capital, Î£ intÃ©rÃªts restants)
+devis total     = capital + intÃ©rÃªts courus + pÃ©nalitÃ©s + indemnitÃ©
+```
+
+**Jours 30/360** : chaque mois compte 30 jours et le 31 est ramenÃ© au 30.
+
+```
+jours = (annÃ©e2-annÃ©e1)Ã—360 + (mois2-mois1)Ã—30 + (min(j2,30) - min(j1,30))
+```
+
+- Exemple : 19/01 â†’ 03/02 = 30 + (3 - 19) = **14 jours**.
+- La date d'ancrage est la derniÃ¨re Ã©chÃ©ance â‰¤ date du devis (ou le
+  dÃ©caissement) : les intÃ©rÃªts courent depuis la derniÃ¨re Ã©chÃ©ance.
+- **IndemnitÃ© plafonnÃ©e** aux intÃ©rÃªts restants : on ne fait jamais payer
+  plus que le manque Ã  gagner rÃ©el de la banque.
+
+**Remboursement partiel** : aprÃ¨s l'allocation normale, chaque Ã©chÃ©ance non
+soldÃ©e est rÃ©Ã©crite `dÃ» = payÃ© + part recalculÃ©e` sur le capital restant :
+
+- `REDUCE_TERM` : mensualitÃ© maintenue â†’ le nombre d'Ã©chÃ©ances diminue
+  (les derniÃ¨res sont annulÃ©es, dÃ» ramenÃ© au payÃ©) ;
+- `REDUCE_INSTALLMENT` : mÃªme nombre d'Ã©chÃ©ances â†’ mensualitÃ© rÃ©duite.
+
+Dans les deux cas : `Î£ capital dÃ» = capital initial` et
+`Î£ capital restant = encours` (RG-REP-05), donc solder le reste mÃ¨ne Ã  0.
+
+## 15. Contre-passation et seuils AML (L9)
+
+**Contre-passation** = mÃªme montant, sens inverse :
+
+```
+FinCore  : LOAN_REVERSAL - dÃ©bit des comptes systÃ¨me, crÃ©dit du compte client
+local    : Ã©critures REVERSAL en DEBIT (Î£ = montant payÃ©)
+           payÃ©' = max(0, payÃ© âˆ’ allocation)   puis encours re-dÃ©rivÃ©
+```
+
+Aucune ligne du sous-grand-livre n'est supprimÃ©e (trigger d'immuabilitÃ©) : la
+somme des Ã©critures par composante revient simplement Ã  zÃ©ro.
+
+**Seuils AML** (une alerte par rÃ¨gle et par prÃªt) :
+
+| RÃ¨gle | Condition |
+|---|---|
+| `LOAN-AML-002` | remboursement **total anticipÃ©** Ã  moins de 30 jours du dÃ©caissement |
+| `LOAN-AML-003` | au moins **3 remboursements par des tiers** (acteur â‰  client) sur le prÃªt |
+| `LOAN-AML-001` | retrait externe > 90 % dans l'heure - dÃ©pend du grand livre FinCore, non calculÃ© ici |

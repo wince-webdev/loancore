@@ -107,6 +107,10 @@ public class Loan {
     @Column(name = "signed_at")
     private Instant signedAt;
 
+    /** Prêt rééchelonné (RG-RES-01) : marqué dans les rapports de risque. */
+    @Column(name = "restructured", nullable = false)
+    private boolean restructured;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
@@ -181,6 +185,8 @@ public class Loan {
     public void setContractValidUntil(LocalDate contractValidUntil) { this.contractValidUntil = contractValidUntil; }
     public Instant getSignedAt() { return signedAt; }
     public void setSignedAt(Instant signedAt) { this.signedAt = signedAt; }
+    public boolean isRestructured() { return restructured; }
+    public void setRestructured(boolean restructured) { this.restructured = restructured; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
 }

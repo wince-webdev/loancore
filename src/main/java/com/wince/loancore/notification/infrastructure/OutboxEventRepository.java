@@ -12,5 +12,9 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
 
     List<OutboxEvent> findByStatusOrderByCreatedAtAsc(OutboxEvent.Status status);
 
+    List<OutboxEvent> findTop50ByStatusOrderByCreatedAtAsc(OutboxEvent.Status status);
+
+    boolean existsByAggregateIdAndEventType(UUID aggregateId, String eventType);
+
     long countByStatus(OutboxEvent.Status status);
 }
