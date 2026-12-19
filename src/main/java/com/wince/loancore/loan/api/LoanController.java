@@ -1,5 +1,6 @@
 package com.wince.loancore.loan.api;
 
+import com.wince.loancore.contract.application.LoanCertificateService;
 import com.wince.loancore.disbursement.application.DisbursementService;
 import com.wince.loancore.loan.application.LoanService;
 import com.wince.loancore.repayment.application.RepaymentService;
@@ -46,16 +47,18 @@ public class LoanController {
     private final LoanService loans;
     private final DisbursementService disbursement;
     private final RepaymentService repayments;
+    private final LoanCertificateService certificates;
     private final com.wince.loancore.loan.application.LoanWriteOffService writeOffs;
     private final ProductRepository products;
 
     public LoanController(LoanService loans, DisbursementService disbursement,
-                          RepaymentService repayments,
+                          RepaymentService repayments, LoanCertificateService certificates,
                           com.wince.loancore.loan.application.LoanWriteOffService writeOffs,
                           ProductRepository products) {
         this.loans = loans;
         this.disbursement = disbursement;
         this.repayments = repayments;
+        this.certificates = certificates;
         this.writeOffs = writeOffs;
         this.products = products;
     }
@@ -130,7 +133,7 @@ public class LoanController {
         var actor = actor(auth);
         Loan loan = loans.visibleTo(actor.id(), actor.role(), id);
         try {
-            byte[] pdf = Files.readAllBytes(repayments.balanceCertificatePath(loan));
+            byte[] pdf = Files.readAllBytes(certificates.pathFor(loan));
             return ResponseEntity.ok()
                     .contentType(MediaType.APPLICATION_PDF)
                     .header(HttpHeaders.CONTENT_DISPOSITION,

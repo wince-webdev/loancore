@@ -1,13 +1,15 @@
 package com.wince.loancore.repayment.infrastructure;
 
 import com.wince.loancore.repayment.domain.Payment;
+import com.wince.loancore.repayment.domain.PaymentStatus;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
-/** Paiements enregistrés — accès par clé d'idempotence (RG-REP-01). */
+/** Paiements idempotents (L6). */
 @Repository
 public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
@@ -15,5 +17,11 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     List<Payment> findByLoanIdOrderByCreatedAtAsc(UUID loanId);
 
-    long countByLoanIdAndStatus(UUID loanId, Payment.Status status);
+    List<Payment> findByStatus(PaymentStatus status);
+
+    List<Payment> findByStatusAndCompletedAtBetween(PaymentStatus status, Instant from, Instant to);
+
+    boolean existsByLoanIdAndStatus(UUID loanId, PaymentStatus status);
+
+    long countByLoanIdAndStatus(UUID loanId, PaymentStatus status);
 }

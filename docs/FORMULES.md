@@ -134,68 +134,98 @@ DTI = (autres charges mensuelles + √©ch√©ance totale du nouveau pr√™t) / revenu 
   DTI = 43,5 % (< 50 %, pas de KO) mais > 33 % ‚Üí contre-proposition au
   montant dont l'√©ch√©ance ‚â§ 99 000 (33 % √ó 300 000).
 
-## 11. Allocation d'un remboursement (L6 ó RG-REP-02)
+## 11. Allocation d'un remboursement (L6 ‚Äî RG-REP-02)
 
 ```
-pour chaque ÈchÈance non soldÈe, par numÈro croissant :
-    pÈnalitÈs ? assurance ? intÈrÍts ? capital
-montant restant sur l'ÈchÈance suivante dËs qu'une composante est soldÈe
+pour chaque √©ch√©ance non sold√©e, par num√©ro croissant :
+    p√©nalit√©s ‚Üí assurance ‚Üí int√©r√™ts ‚Üí capital
+montant restant sur l'√©ch√©ance suivante d√®s qu'une composante est sold√©e
 ```
 
-Chaque composante est plafonnÈe ‡ son reste d˚ (`d˚ - payÈ`, jamais nÈgatif) :
-`S allocations = montant payÈ` exactement, et un paiement partiel laisse
-l'ÈchÈance `PARTIALLY_PAID`.
+Chaque composante est plafonn√©e √† son reste d√ª (`d√ª - pay√©`, jamais n√©gatif) :
+`S allocations = montant pay√©` exactement, et un paiement partiel laisse
+l'√©ch√©ance `PARTIALLY_PAID`.
 
-**Exemple (CA-REP-01)** ó ÈchÈance n∞ 1 : capital 78 849, intÈrÍts 10 000,
-pÈnalitÈ 500 ; ÈchÈance n∞ 2 : capital 80 000, intÈrÍts 9 000. Paiement
+**Exemple (CA-REP-01)** ‚Äî √©ch√©ance n¬∞ 1 : capital 78 849, int√©r√™ts 10 000,
+p√©nalit√© 500 ; √©ch√©ance n¬∞ 2 : capital 80 000, int√©r√™ts 9 000. Paiement
 **100 000** :
 
-| …chÈance | PÈnalitÈ | Assurance | IntÈrÍts | Capital |
+| √âch√©ance | P√©nalit√© | Assurance | Int√©r√™ts | Capital |
 |---|---:|---:|---:|---:|
 | 1 | 500 | 0 | 10 000 | 78 849 |
 | 2 | 0 | 0 | 9 000 | 1 651 |
 
-…chÈance 1 soldÈe (89 349), excÈdent 10 651 imputÈ ‡ l'ÈchÈance 2.
+√âch√©ance 1 sold√©e (89 349), exc√©dent 10 651 imput√© √† l'√©ch√©ance 2.
 
-## 12. PÈnalitÈ de retard (L6 ó RG-COL-02)
+## 12. P√©nalit√© de retard (L6 ‚Äî RG-COL-02)
 
 ```
 jours imputables   = jours de retard - penalty_grace_days   (si > 0)
-pÈnalitÈ cible     = Èchu impayÈ ◊ taux journalier ◊ jours imputables
-pÈnalitÈ due       = min(cible, Èchu impayÈ ◊ late_penalty_cap_percent)
-delta enregistrÈ   = pÈnalitÈ due - dÈj‡ accumulÈe          (si > 0)
+p√©nalit√© cible     = √©chu impay√© √ó taux journalier √ó jours imputables
+p√©nalit√© due       = min(cible, √©chu impay√© √ó late_penalty_cap_percent)
+delta enregistr√©   = p√©nalit√© due - d√©j√† accumul√©e          (si > 0)
 ```
 
-- **Pas d'anatocisme** : la base est l'Èchu impayÈ (capital + intÈrÍts +
-  assurance + frais restants), jamais les pÈnalitÈs dÈj‡ accumulÈes.
-- La cible est **recalculÈe** ‡ chaque exÈcution : un jour non traitÈ est
-  rattrapÈ le lendemain ; une mÍme journÈe ne peut pas Ítre comptÈe deux fois
-  (rÈfÈrence `PEN-{ÈchÈance}-{date}` + `job_run`).
-- Plafond calculÈ en arrondi **DOWN** pour ne jamais le dÈpasser.
+- **Pas d'anatocisme** : la base est l'√©chu impay√© (capital + int√©r√™ts +
+  assurance + frais restants), jamais les p√©nalit√©s d√©j√† accumul√©es.
+- La cible est **recalcul√©e** √† chaque ex√©cution : un jour non trait√© est
+  rattrap√© le lendemain ; une m√™me journ√©e ne peut pas √™tre compt√©e deux fois
+  (r√©f√©rence `PEN-{√©ch√©ance}-{date}` + `job_run`).
+- Plafond calcul√© en arrondi **DOWN** pour ne jamais le d√©passer.
 
-**Exemple** ó Èchu 89 349, taux 0,1 %/j, gr‚ce 3 j, plafond 10 %, J = 10 :
+**Exemple** ‚Äî √©chu 89 349, taux 0,1 %/j, gr√¢ce 3 j, plafond 10 %, J = 10 :
 
-- jours imputables = 7 ; cible = 89 349 ◊ 0,001 ◊ 7 = 625,443 ? **625**
-- plafond = 89 349 ◊ 0,10 = **8 934** (atteint vers J = 103, puis stable)
+- jours imputables = 7 ; cible = 89 349 √ó 0,001 √ó 7 = 625,443 ‚Üí **625**
+- plafond = 89 349 √ó 0,10 = **8 934** (atteint vers J = 103, puis stable)
 
-## 13. PAR, balance ‚gÈe et provisions (L6 ó RG-RPT-02/03/04)
+## 13. PAR, balance √¢g√©e et provisions (L6 ‚Äî RG-RPT-02/03/04)
 
 ```
-encours total   = S capital restant d˚ des prÍts ACTIVE + DEFAULTED
-PAR30 (resp. 90) = encours des prÍts dont DPD > 30 (resp. 90) / encours total
-provision classe = encours de la classe ◊ provision_rate_<CLASSE>
+encours total   = S capital restant d√ª des pr√™ts ACTIVE + DEFAULTED
+PAR30 (resp. 90) = encours des pr√™ts dont DPD > 30 (resp. 90) / encours total
+provision classe = encours de la classe √ó provision_rate_<CLASSE>
 ```
 
-Balance ‚gÈe : tranches `0`, `1-30`, `31-60`, `61-90`, `>90` sur le DPD.
-Taux de provision (paramÈtrables, V7) : 1 %, 5 %, 25 %, 50 %, 100 %.
+Balance √¢g√©e : tranches `0`, `1-30`, `31-60`, `61-90`, `>90` sur le DPD.
+Taux de provision (param√©trables, V7) : 1 %, 5 %, 25 %, 50 %, 100 %.
 
 **Exemple (CA-RPT-01)** :
 
-| PrÍt | Encours | DPD | Classe | Provision |
+| Pr√™t | Encours | DPD | Classe | Provision |
 |---|---:|---:|---|---:|
 | A | 1 000 000 | 0 | PERFORMING | 10 000 |
 | B | 500 000 | 45 | SUBSTANDARD | 125 000 |
 | C | 300 000 | 100 | LOSS | 300 000 |
 
-Encours total = **1 800 000** ∑ PAR30 = 800 000 / 1 800 000 = **44,4444 %**
-∑ PAR90 = 300 000 / 1 800 000 = **16,6667 %** ∑ provisions = **435 000**.
+Encours total = **1 800 000** ¬∑ PAR30 = 800 000 / 1 800 000 = **44,4444 %**
+¬∑ PAR90 = 300 000 / 1 800 000 = **16,6667 %** ¬∑ provisions = **435 000**.
+
+## 14. Devis de solde et recalcul d'√©ch√©ancier (L8 ‚Äî RG-EAR-01/03)
+
+```
+int√©r√™ts courus = capital restant √ó taux annuel √ó jours30/360 / 360
+indemnit√©       = min(taux anticip√© du produit √ó capital, S int√©r√™ts restants)
+devis total     = capital + int√©r√™ts courus + p√©nalit√©s + indemnit√©
+```
+
+**Jours 30/360** : chaque mois compte 30 jours et le 31 est ramen√© au 30.
+
+```
+jours = (ann√©e2-ann√©e1)√ó360 + (mois2-mois1)√ó30 + (min(j2,30) - min(j1,30))
+```
+
+- Exemple : 19/01 ‚Üí 03/02 = 30 + (3 - 19) = **14 jours**.
+- La date d'ancrage est la derni√®re √©ch√©ance = date du devis (ou le
+  d√©caissement) : les int√©r√™ts courent depuis la derni√®re √©ch√©ance.
+- **Indemnit√© plafonn√©e** aux int√©r√™ts restants : on ne fait jamais payer
+  plus que le manque √† gagner r√©el de la banque.
+
+**Remboursement partiel** : apr√®s l'allocation normale, chaque √©ch√©ance non
+sold√©e est r√©√©crite `d√ª = pay√© + part recalcul√©e` sur le capital restant :
+
+- `REDUCE_TERM` : mensualit√© maintenue ‚Üí le nombre d'√©ch√©ances diminue
+  (les derni√®res sont annul√©es, d√ª ramen√© au pay√©) ;
+- `REDUCE_INSTALLMENT` : m√™me nombre d'√©ch√©ances ‚Üí mensualit√© r√©duite.
+
+Dans les deux cas : `S capital d√ª = capital initial` et
+`S capital restant = encours` (RG-REP-05), donc solder le reste m√®ne √† 0.

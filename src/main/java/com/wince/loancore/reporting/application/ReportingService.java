@@ -93,7 +93,8 @@ public class ReportingService {
             BigDecimal monthInterestCollected,
             BigDecimal monthPenaltyCollected,
             Map<String, BigDecimal> outstandingByProduct,
-            Map<String, BigDecimal> outstandingByRiskClass) {
+            Map<String, BigDecimal> outstandingByRiskClass,
+            long restructuredLoans) {
     }
 
     public record AgingBucket(String bucket, BigDecimal outstanding) {
@@ -146,7 +147,8 @@ public class ReportingService {
                         .toList(), LoanLedgerEntry::getAmount),
                 groupSum(outstandingLoans, l -> productCodes.getOrDefault(l.getProductId(), "UNKNOWN"),
                         Loan::getOutstandingPrincipal),
-                groupSum(outstandingLoans, Loan::getRiskClass, Loan::getOutstandingPrincipal));
+                groupSum(outstandingLoans, Loan::getRiskClass, Loan::getOutstandingPrincipal),
+                outstandingLoans.stream().filter(Loan::isRestructured).count());
     }
 
     @Transactional(readOnly = true)

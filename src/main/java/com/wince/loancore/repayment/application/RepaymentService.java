@@ -1,7 +1,7 @@
 package com.wince.loancore.repayment.application;
 
 import com.wince.loancore.compliance.application.AuditWriter;
-import com.wince.loancore.contract.application.ContractPdfService;
+import com.wince.loancore.contract.application.LoanCertificateService;
 import com.wince.loancore.integration.domain.CoreBankingBusinessException;
 import com.wince.loancore.integration.domain.CoreBankingGateway;
 import com.wince.loancore.loan.application.LoanService;
@@ -74,9 +74,8 @@ public class RepaymentService {
     private final TransactionTemplate tx;
     private final LoanLockRegistry locks;
     private final ObjectMapper json;
-    private final ContractPdfService contractPdf;
+    private final LoanCertificateService certificates;
     private final NotificationService notifications;
-    private final Path contractsPath;
 
     public RepaymentService(LoanRepository loans,
                             RepaymentInstallmentRepository installments,
@@ -88,9 +87,8 @@ public class RepaymentService {
                             PlatformTransactionManager transactionManager,
                             LoanLockRegistry locks,
                             ObjectMapper json,
-                            ContractPdfService contractPdf,
-                            NotificationService notifications,
-                            @Value("${loancore.storage.contracts-path:./storage/contracts}") String contractsPath) {
+                            LoanCertificateService certificates,
+                            NotificationService notifications) {
         this.loans = loans;
         this.installments = installments;
         this.ledger = ledger;
@@ -101,9 +99,8 @@ public class RepaymentService {
         this.tx = new TransactionTemplate(transactionManager);
         this.locks = locks;
         this.json = json;
-        this.contractPdf = contractPdf;
+        this.certificates = certificates;
         this.notifications = notifications;
-        this.contractsPath = Path.of(contractsPath);
     }
 
     // ── Remboursement manuel (RG-REP-01) ──────────────────────────────
@@ -117,6 +114,13 @@ public class RepaymentService {
     /** Prélèvement automatique : même protocole, canal AUTO_DEBIT, sans acteur. */
     public RepaymentResult chargeAutomatic(UUID loanId, BigDecimal amount, String idempotencyKey) {
         return execute(null, "SYSTEM", loanId, amount, idempotencyKey, PaymentChannel.AUTO_DEBIT);
+    }
+
+    /** Remboursement anticipé partiel : même protocole, canal EARLY_REPAYMENT (RG-EAR-03). */
+    public RepaymentResult repayEarly(UUID actorId, String actorRole, UUID loanId,
+                                      BigDecimal amount, String idempotencyKey) {
+        return execute(actorId, actorRole, loanId, amount, idempotencyKey,
+                PaymentChannel.EARLY_REPAYMENT);
     }
 
     private RepaymentResult execute(UUID actorId, String actorRole, UUID loanId,
@@ -380,22 +384,10 @@ public class RepaymentService {
         loan.setClosedAt(now);
         loan.setDaysPastDue(0);
         loan.setRiskClass("PERFORMING");
-        byte[] pdf = contractPdf.generateBalanceCertificate(loan, schedule);
-        Path target = balanceCertificatePath(loan);
-        try {
-            Files.createDirectories(target.getParent());
-            Files.write(target, pdf);
-        } catch (IOException ex) {
-            throw new LoanCoreException(ErrorCode.INTERNAL_ERROR,
-                    "Stockage du certificat de solde impossible.");
-        }
+        certificates.issue(loan, schedule);
         notifications.loanSettled(loan);
         audit.write("LOAN_CLOSED", null, "SYSTEM", "Loan", loan.getId(),
                 "{\"loanNumber\":\"" + loan.getLoanNumber() + "\"}");
-    }
-
-    public Path balanceCertificatePath(Loan loan) {
-        return contractsPath.resolve(loan.getId() + "-solde.pdf");
     }
 
     // ── Reprise des paiements PENDING (RG-INT-05) ─────────────────────
