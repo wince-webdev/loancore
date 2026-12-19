@@ -94,6 +94,20 @@ public class RepaymentInstallment {
         return totalRemaining().signum() == 0;
     }
 
+    /**
+     * Jours de retard (RG-COL-01) : jours depuis la plus ancienne échéance
+     * non soldée, hors pénalités. 0 si tout est à jour.
+     */
+    public static int daysPastDue(java.util.List<RepaymentInstallment> schedule, LocalDate date) {
+        return schedule.stream()
+                .filter(i -> i.scheduledRemaining().signum() > 0)
+                .map(RepaymentInstallment::getDueDate)
+                .filter(d -> d.isBefore(date))
+                .mapToInt(d -> (int) java.time.temporal.ChronoUnit.DAYS.between(d, date))
+                .max()
+                .orElse(0);
+    }
+
     public UUID getId() { return id; }
     public void setId(UUID id) { this.id = id; }
     public UUID getLoanId() { return loanId; }

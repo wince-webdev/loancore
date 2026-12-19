@@ -12,6 +12,7 @@ import com.wince.loancore.loan.domain.RepaymentInstallment;
 import com.wince.loancore.loan.infrastructure.LoanLedgerEntryRepository;
 import com.wince.loancore.loan.infrastructure.LoanRepository;
 import com.wince.loancore.loan.infrastructure.RepaymentInstallmentRepository;
+import com.wince.loancore.notification.application.NotificationService;
 import com.wince.loancore.repayment.domain.AllocationPlan;
 import com.wince.loancore.repayment.domain.AllocationPlanner;
 import com.wince.loancore.repayment.domain.Payment;
@@ -74,6 +75,7 @@ public class RepaymentService {
     private final LoanLockRegistry locks;
     private final ObjectMapper json;
     private final ContractPdfService contractPdf;
+    private final NotificationService notifications;
     private final Path contractsPath;
 
     public RepaymentService(LoanRepository loans,
@@ -87,6 +89,7 @@ public class RepaymentService {
                             LoanLockRegistry locks,
                             ObjectMapper json,
                             ContractPdfService contractPdf,
+                            NotificationService notifications,
                             @Value("${loancore.storage.contracts-path:./storage/contracts}") String contractsPath) {
         this.loans = loans;
         this.installments = installments;
@@ -99,6 +102,7 @@ public class RepaymentService {
         this.locks = locks;
         this.json = json;
         this.contractPdf = contractPdf;
+        this.notifications = notifications;
         this.contractsPath = Path.of(contractsPath);
     }
 
@@ -385,6 +389,7 @@ public class RepaymentService {
             throw new LoanCoreException(ErrorCode.INTERNAL_ERROR,
                     "Stockage du certificat de solde impossible.");
         }
+        notifications.loanSettled(loan);
         audit.write("LOAN_CLOSED", null, "SYSTEM", "Loan", loan.getId(),
                 "{\"loanNumber\":\"" + loan.getLoanNumber() + "\"}");
     }

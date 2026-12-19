@@ -60,6 +60,8 @@ loancore:
     # Documents clients (RG-APP-03) : volume Docker en compose, ./storage en local.
     documents-path: ${LOANCORE_DOCUMENTS_PATH:./storage/documents}
     contracts-path: ${LOANCORE_CONTRACTS_PATH:./storage/contracts}
+    # Passerelle de notification simulée (RG-NTF-01) : append JSON par message.
+    notifications-path: ${LOANCORE_NOTIFICATIONS_PATH:./storage/notifications/outbox.log}
 
 # =====================================================================
 # Actuator — santé / métriques (liveness & readiness pour Docker)
