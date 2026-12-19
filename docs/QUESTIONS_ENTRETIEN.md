@@ -452,11 +452,144 @@ réels). C'est plus coûteux mais beaucoup plus fiable et défendable.
 
 ---
 
-## 10. Mots-clés à savoir placer
+## 10. Résilience, décaissement et contrat (phase L5)
+
+### Q71. « Explique le protocole en 3 temps du décaissement. »
+(1) Transaction locale : `SIGNED → DISBURSING` + événement enregistré, **commit**.
+(2) **Hors transaction** : appel `POST /internal/postings` avec la clé
+idempotente `loan-{id}-disbursement`.
+(3) Transaction locale : `DISBURSING → ACTIVE`, génération de l'échéancier,
+écriture `DISBURSEMENT` au sous-grand-livre avec `fincore_posting_id`.
+L'étape 2 ne doit jamais être à l'intérieur d'une transaction JPA ouverte.
+
+### Q72. « Pourquoi ne jamais appeler FinCore dans une transaction JPA ? »
+Une transaction reste ouverte pendant tout l'appel HTTP (2 s à 5 s) : verrous
+conservés, connexions du pool occupées, et si l'appel réussit mais que le
+commit échoue, FinCore et LoanCore divergent sans rattrapage. La séquence
+« intention committée → appel externe → résultat committé » (RG-INT-04)
+réduit la fenêtre incohérente à un état **intermédiaire rattrapable**
+(`DISBURSING`), jamais à une perte ou un double.
+
+### Q73. « FinCore a exécuté le décaissement mais le timeout est survenu :
+que se passe-t-il ? »
+Le prêt reste en `DISBURSING` (issue inconnue). La relance rejoue avec
+**la même clé** : FinCore détecte le doublon et renvoie la réponse initiale —
+une seule écriture (CA-DSB-01). Le processus de reprise
+(`recoverStuckDisbursements`) interroge ensuite
+`GET /internal/postings?externalReference=` et finalise localement si le
+posting existe (cohérence éventuelle, RG-INT-05).
+
+### Q74. « 409 métier vs 5xx technique : le retry fait la différence ? »
+Oui (RG-INT-02) : **jamais de retry sur un 4xx métier** — un
+`409 ACCOUNT_NOT_ACTIVE` est définitif, le prêt passe en
+`DISBURSEMENT_FAILED` sans échéance, relance manuelle après correction.
+Seules les erreurs **techniques** (timeout, 5xx) sur un appel **idempotent**
+sont rejouées : 3 tentatives avec backoff exponentiel.
+
+### Q75. « Décris le cycle de vie d'un circuit breaker. »
+Après **5 échecs consécutifs** → circuit **ouvert** 30 s : les appels échouent
+vite en `CORE_BANKING_UNAVAILABLE` sans toucher FinCore. Après 30 s →
+**demi-ouverture** : une tentative pilote ; succès → **fermé**, échec → ouvert
+à nouveau. L'horloge est injectée (`Clock`), ce qui rend le test déterministe
+(`CircuitBreakerTest`).
+
+### Q76. « Qu'est-ce que la réconciliation quotidienne ? »
+Pour chaque écriture financière de la veille, on relit FinCore par
+`externalReference` et on compare le montant. Tout écart crée une alerte
+`RECON_MISMATCH` dans l'audit — **jamais de correction automatique**
+(RG-INT-06, CA-INT-03) : l'humain tranche. Un test injecte volontairement
+un montant faussé pour prouver la détection.
+
+### Q77. « À quoi sert le SHA-256 du contrat ? »
+L'empreinte est calculée sur le PDF généré à l'approbation et stockée sur
+`loan` (`contract_sha256`, validité 7 jours). Au moment de la signature, on
+revalide que le PDF servi est exactement celui qui a été approuvé — toute
+modification ultérieure casse l'empreinte. Le même principe s'applique aux
+documents clients (RG-APP-03) : preuve d'intégrité et de non-répudiation.
+
+---
+
+## 11. Remboursements, risque et rapports (phase L6)
+
+### Q78. « Comment répartis-tu un remboursement sur les échéances ? »
+Échéance impayée la plus ancienne d'abord ; dans chaque échéance l'ordre est
+**pénalités → assurance → intérêts → capital** (RG-REP-02) ; l'excédent glisse
+sur l'échéance suivante et un paiement partiel laisse l'échéance
+`PARTIALLY_PAID`. L'algorithme est une fonction pure
+(`AllocationPlanner`), donc rejouable à l'identique et testée à la main
+(CA-REP-01).
+
+### Q79. « Comment garantis-tu qu'un remboursement rejoué ne débite pas deux fois ? »
+Deux niveaux : la `Idempotency-Key` du client, unique en base, fait qu'une
+requête rejouée retrouve le même `payment` ; la clé FinCore déterministe
+(`lc-rep-{paymentId}`) fait qu'un rejeu après timeout renvoie la réponse
+initiale du posting. CA-REP-03 vérifie : une requête rejouée = un débit,
+une allocation.
+
+### Q80. « Deux remboursements simultanés sur le même prêt ? »
+Verrou pessimiste `SELECT … FOR UPDATE` sur la ligne `loan` (RG-REP-07) :
+les écritures sont sérialisées, résultat identique à une exécution
+séquentielle. Un verrou applicatif par prêt sérialise en plus l'orchestration
+complète (planification → FinCore → application), pour ne pas planifier sur un
+état non encore écrit. CA-REP-02 : 20 paiements concurrents, encours baissé
+exactement du total alloué, aucune composante sur-payée.
+
+### Q81. « FinCore a exécuté mais le timeout est survenu ? »
+Le `payment` reste `PENDING` (issue inconnue). La reprise
+(`recoverPendingPayments`) cherche le posting par `externalReference` :
+s'il existe, elle finalise localement ; sinon elle rejoue avec **la même clé**
+avant de finaliser. Jamais de second débit (RG-INT-05, RG-REP-08).
+
+### Q82. « Comment calcules-tu le DPD et classes-tu un prêt ? »
+DPD = jours depuis la plus ancienne échéance non soldée (hors pénalités),
+recalculé chaque jour. Classification RG-COL-03 : 0 `PERFORMING`, 1-30
+`WATCH`, 31-60 `SUBSTANDARD`, 61-90 `DOUBTFUL`, > 90 `LOSS` et passage en
+`DEFAULTED` ; une régularisation complète ramène en `ACTIVE`.
+
+### Q83. « Comment calcules-tu les pénalités sans double comptage ni anatocisme ? »
+Cible = `échu impayé × taux journalier × jours imputables` (après grâce),
+plafonnée à un pourcentage de l'échu, sans jamais inclure les pénalités dans
+la base. On enregistre le **delta** entre la cible et l'accolé déjà dû :
+un jour manqué est rattrapé, un rejeu ne crée rien, et chaque accumulation
+porte une référence unique `PEN-{échéance}-{date}`.
+
+### Q84. « Comment rends-tu les traitements quotidiens rejouables ? »
+La journée est réservée dans `job_run` par `(job_name, business_date)` avec
+`ON CONFLICT DO NOTHING` : une seule exécution. En plus, chaque effet porte
+une contrainte unitaire : référence de pénalité unique, `(échéance, date)`
+unique pour les tentatives, clé idempotente pour les paiements. Rejouer la
+journée entière ne double rien (CA-COL-02).
+
+### Q85. « Comment calcules-tu PAR30, PAR90 et les provisions ? »
+PAR = encours des prêts dont DPD > 30 (resp. 90) / encours total des prêts
+`ACTIVE`+`DEFAULTED`. Provisions = encours par classe × taux paramétrable
+(`provision_rate_<CLASSE>`, 1/5/25/50/100 %). CA-RPT-01 vérifie les valeurs à
+la main sur un petit portefeuille documenté.
+
+### Q86. « Pourquoi dérive-tu le capital restant du sous-grand-livre ? »
+RG-REP-05 : `outstanding_principal = principal − Σ principal remboursé`.
+Le grand livre est immuable (trigger), il est donc la source de vérité : on
+recalcule après chaque allocation au lieu de décrémenter un compteur, ce qui
+rend toute incohérence détectable au lieu d'être propagée.
+
+### Q87. « Comment le scoring utilise-t-il les prêts existants ? »
+Les knock-outs `KO-ACTIVE-DEFAULT` / `KO-DPD` et le facteur d'historique
+lisent les prêts **du demandeur uniquement** (jamais ceux des autres
+clients) : défaut en cours, retard maximal et état du prêt le plus récent
+alimentent la décision.
+
+---
+
+## 12. Mots-clés à savoir placer
 
 `ACID`, `idempotence`, `partie double`, `verrou pessimiste`,
 `SELECT … FOR UPDATE`, `deadlock`, `isolation`, `JWT HS256`,
 `Resource Server`, `@PreAuthorize`, `RFC 9457`, `problem+json`,
 `Flyway`, `Testcontainers`, `MockMvc`, `BigDecimal`, `N+1`,
 `index unique partiel`, `jsonb`, `chaînage de hash`, `moindre privilège`,
-`fail fast`, `outbox pattern`.
+`fail fast`, `outbox pattern`, `circuit breaker`, `backoff exponentiel`,
+`cohérence éventuelle`, `éventuellement cohérent`, `SHA-256`,
+`injection de pannes`, `WireMock`, `allocation en cascade`, `DPD`,
+`PAR30`/`PAR90`, `balance âgée`, `provisions`, `classe de risque`,
+`job idempotent`, `ON CONFLICT DO NOTHING`, `rattrapage`, `plafond`,
+`sous-grand-livre dérivé`, `certificat de solde`.

@@ -67,6 +67,33 @@ public class RepaymentInstallment {
     @Column(name = "paid_at")
     private Instant paidAt;
 
+    /** Reste dû d'un composant (jamais négatif). */
+    public static BigDecimal remaining(BigDecimal due, BigDecimal paid) {
+        BigDecimal left = due.subtract(paid);
+        return left.signum() > 0 ? left : BigDecimal.ZERO;
+    }
+
+    public BigDecimal remainingPrincipal() { return remaining(principalDue, principalPaid); }
+    public BigDecimal remainingInterest() { return remaining(interestDue, interestPaid); }
+    public BigDecimal remainingInsurance() { return remaining(insuranceDue, insurancePaid); }
+    public BigDecimal remainingPenalty() { return remaining(penaltyDue, penaltyPaid); }
+
+    /** Reste dû hors pénalités (base du DPD et du calcul de pénalité, RG-COL-01/02). */
+    public BigDecimal scheduledRemaining() {
+        return remainingPrincipal().add(remainingInterest())
+                .add(remainingInsurance()).add(remaining(feeDue, BigDecimal.ZERO));
+    }
+
+    /** Reste dû total, pénalités incluses (montant d'un paiement soldant). */
+    public BigDecimal totalRemaining() {
+        return scheduledRemaining().add(remainingPenalty());
+    }
+
+    /** Soldée : chaque composant est payé au moins à hauteur du dû. */
+    public boolean isFullyPaid() {
+        return totalRemaining().signum() == 0;
+    }
+
     public UUID getId() { return id; }
     public void setId(UUID id) { this.id = id; }
     public UUID getLoanId() { return loanId; }

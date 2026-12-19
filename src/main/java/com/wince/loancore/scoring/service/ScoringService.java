@@ -174,19 +174,20 @@ public class ScoringService implements ScoringPort {
                 java.util.Set.of(ApplicationStatus.SUBMITTED, ApplicationStatus.SCORED,
                         ApplicationStatus.UNDER_REVIEW, ApplicationStatus.NEEDS_INFO))
                 && app.getStatus() != ApplicationStatus.SUBMITTED;
-        // ── Données du portefeuille de prêts (L6) ────────────────────────
-        List<Loan> allLoans = loanRepository.findAll();
-        boolean hasActiveDefault = allLoans.stream()
+        // ── Données du portefeuille de prêts du CLIENT (L6) ─────────────
+        // RG-SCO-01 : le défaut et les retards se jugent sur les prêts du
+        // demandeur, jamais sur ceux des autres clients.
+        List<Loan> customerLoans = loanRepository.findByCustomerId(app.getCustomerId());
+        boolean hasActiveDefault = customerLoans.stream()
                 .anyMatch(l -> l.getStatus() == LoanStatus.DEFAULTED);
-        int maxDaysPastDue = allLoans.stream()
+        int maxDaysPastDue = customerLoans.stream()
                 .mapToInt(Loan::getDaysPastDue)
                 .max()
                 .orElse(0);
-        // Historique de remboursement : majoritairement déterminé par le prêt
-        // du client si elle existe, sinon NONE (pas d'historique propre à la demande)
-        Loan clientLoan = allLoans.stream()
-                .filter(l -> l.getCustomerId().equals(app.getCustomerId()))
-                .findFirst()
+        // Historique de remboursement : le prêt le plus récent du client,
+        // sinon NONE (aucun historique propre à la demande).
+        Loan clientLoan = customerLoans.stream()
+                .max(java.util.Comparator.comparing(Loan::getCreatedAt))
                 .orElse(null);
         ScoringInputs.RepaymentHistory repaymentHistory;
         if (clientLoan == null) {
