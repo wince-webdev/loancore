@@ -7,6 +7,7 @@ import com.wince.loancore.loan.domain.Loan;
 import com.wince.loancore.loan.domain.LoanStatus;
 import com.wince.loancore.product.domain.Product;
 import com.wince.loancore.product.infrastructure.ProductRepository;
+import com.wince.loancore.shared.api.Actor;
 import com.wince.loancore.shared.domain.ErrorCode;
 import com.wince.loancore.shared.domain.LoanCoreException;
 import com.wince.loancore.simulation.domain.Installment;
@@ -26,7 +27,6 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -46,14 +46,21 @@ public class LoanController {
     private final LoanService loans;
     private final DisbursementService disbursement;
     private final RepaymentService repayments;
+    private final com.wince.loancore.loan.application.LoanWriteOffService writeOffs;
     private final ProductRepository products;
 
     public LoanController(LoanService loans, DisbursementService disbursement,
-                          RepaymentService repayments, ProductRepository products) {
+                          RepaymentService repayments,
+                          com.wince.loancore.loan.application.LoanWriteOffService writeOffs,
+                          ProductRepository products) {
         this.loans = loans;
         this.disbursement = disbursement;
         this.repayments = repayments;
+        this.writeOffs = writeOffs;
         this.products = products;
+    }
+
+    public record WriteOffRequest(@NotBlank(message = "Le motif est obligatoire") String reason) {
     }
 
     public record SignRequest(@NotBlank(message = "Le code de confirmation est obligatoire") String confirmationCode) {
@@ -147,6 +154,16 @@ public class LoanController {
         return LoanResponse.from(loan);
     }
 
+    @Operation(summary = "Passer un prêt en perte",
+            description = "CREDIT_MANAGER, motif obligatoire (RG-COL-06)")
+    @PostMapping("/{id}/write-off")
+    @PreAuthorize("hasRole('CREDIT_MANAGER')")
+    public LoanResponse writeOff(Authentication auth, @PathVariable UUID id,
+                                 @jakarta.validation.Valid @RequestBody WriteOffRequest request) {
+        Actor actor = Actor.from(auth);
+        return LoanResponse.from(writeOffs.writeOff(actor.id(), id, request.reason()));
+    }
+
     @Operation(summary = "Relancer un décaissement en échec", description = "CREDIT_MANAGER (RG-DSB-04)")
     @PostMapping("/{id}/disbursement/retry")
     @PreAuthorize("hasRole('CREDIT_MANAGER')")
@@ -154,19 +171,7 @@ public class LoanController {
         return LoanResponse.from(disbursement.disburse(id));
     }
 
-    private record Actor(UUID id, String role) {
-    }
-
     private Actor actor(Authentication auth) {
-        if (auth == null || !(auth.getPrincipal() instanceof Jwt jwt)) {
-            throw new LoanCoreException(ErrorCode.UNAUTHENTICATED, "Jeton FinCore requis.");
-        }
-        String role = auth.getAuthorities().stream()
-                .map(a -> a.getAuthority())
-                .filter(a -> a.startsWith("ROLE_"))
-                .map(a -> a.substring("ROLE_".length()))
-                .sorted()
-                .findFirst().orElse("CUSTOMER");
-        return new Actor(UUID.fromString(jwt.getSubject()), role);
+        return Actor.from(auth);
     }
 }

@@ -7,24 +7,19 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
-/**
- * Enregistrement idempotent d'un remboursement (RG-REP-01, table V7).
- * La clé d'idempotence est unique : rejouer la même requête ne crée ni
- * second débit FinCore ni seconde allocation (CA-REP-03).
- *
- * <p>{@code allocation} conserve le plan JSON calculé avant l'appel FinCore :
- * si la transaction de finalisation échoue, la reprise rejoue exactement le
- * même plan sans nouveau débit (RG-REP-08 / RG-INT-05).</p>
- */
+/** Paiement enregistré — clé d'idempotence unique (RG-REP-01). */
 @Entity
 @Table(name = "payment")
 public class Payment {
+
+    public enum Channel { MANUAL, AUTO_DEBIT, EARLY_REPAYMENT, THIRD_PARTY }
+
+    public enum Status { PENDING, COMPLETED, FAILED }
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -33,20 +28,21 @@ public class Payment {
     @Column(name = "loan_id", nullable = false)
     private UUID loanId;
 
-    @Column(name = "idempotency_key", nullable = false, unique = true)
+    @Column(name = "idempotency_key", nullable = false, length = 64)
     private String idempotencyKey;
 
-    @Column(name = "amount", precision = 18, scale = 4, nullable = false)
+    @Column(name = "amount", precision = 19, scale = 4, nullable = false)
     private BigDecimal amount;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "channel", nullable = false)
-    private PaymentChannel channel;
+    private Channel channel;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false)
-    private PaymentStatus status;
+    private Status status;
 
+    /** Détail d'allocation au format JSON (composantes par échéance). */
     @Column(name = "allocation")
     private String allocation;
 
@@ -65,27 +61,18 @@ public class Payment {
     @Column(name = "completed_at")
     private Instant completedAt;
 
-    @PrePersist
-    void onCreate() {
-        if (createdAt == null) {
-            createdAt = Instant.now();
-        }
-        if (status == null) {
-            status = PaymentStatus.PENDING;
-        }
-    }
-
     public UUID getId() { return id; }
+    public void setId(UUID id) { this.id = id; }
     public UUID getLoanId() { return loanId; }
     public void setLoanId(UUID loanId) { this.loanId = loanId; }
     public String getIdempotencyKey() { return idempotencyKey; }
     public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
     public BigDecimal getAmount() { return amount; }
     public void setAmount(BigDecimal amount) { this.amount = amount; }
-    public PaymentChannel getChannel() { return channel; }
-    public void setChannel(PaymentChannel channel) { this.channel = channel; }
-    public PaymentStatus getStatus() { return status; }
-    public void setStatus(PaymentStatus status) { this.status = status; }
+    public Channel getChannel() { return channel; }
+    public void setChannel(Channel channel) { this.channel = channel; }
+    public Status getStatus() { return status; }
+    public void setStatus(Status status) { this.status = status; }
     public String getAllocation() { return allocation; }
     public void setAllocation(String allocation) { this.allocation = allocation; }
     public UUID getFincorePostingId() { return fincorePostingId; }
