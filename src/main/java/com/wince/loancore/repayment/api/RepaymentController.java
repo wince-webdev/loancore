@@ -4,8 +4,7 @@ import com.wince.loancore.loan.application.LoanService;
 import com.wince.loancore.repayment.application.RepaymentResult;
 import com.wince.loancore.repayment.application.RepaymentService;
 import com.wince.loancore.repayment.domain.Payment;
-import com.wince.loancore.shared.domain.ErrorCode;
-import com.wince.loancore.shared.domain.LoanCoreException;
+import com.wince.loancore.shared.api.Actor;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -17,7 +16,6 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -78,19 +76,7 @@ public class RepaymentController {
         return repayments.paymentsOf(loanId).stream().map(PaymentView::from).toList();
     }
 
-    private record Actor(UUID id, String role) {
-    }
-
     private Actor actor(Authentication auth) {
-        if (auth == null || !(auth.getPrincipal() instanceof Jwt jwt)) {
-            throw new LoanCoreException(ErrorCode.UNAUTHENTICATED, "Jeton FinCore requis.");
-        }
-        String role = auth.getAuthorities().stream()
-                .map(a -> a.getAuthority())
-                .filter(a -> a.startsWith("ROLE_"))
-                .map(a -> a.substring("ROLE_".length()))
-                .sorted()
-                .findFirst().orElse("CUSTOMER");
-        return new Actor(UUID.fromString(jwt.getSubject()), role);
+        return Actor.from(auth);
     }
 }

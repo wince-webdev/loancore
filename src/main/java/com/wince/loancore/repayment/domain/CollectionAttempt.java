@@ -7,7 +7,6 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -15,14 +14,15 @@ import java.time.LocalDate;
 import java.util.UUID;
 
 /**
- * Tentative de prélèvement automatique d'une échéance (RG-REP-03/04).
- * Clé idempotente {@code loan-{id}-inst-{n}-attempt-{k}} et créneau unique
- * {@code (installment_id, attempt_date)} : une journée ne peut produire
- * deux tentatives pour la même échéance (RG-COL-07).
+ * Tentative d'auto-débit sur une échéance (RG-REP-03/04) :
+ * jours J, J+1, J+3, J+7 après l'échéance, clé déterministe
+ * `loan-{id}-inst-{n}-attempt-{k}` — jamais de double tentative le même jour.
  */
 @Entity
 @Table(name = "collection_attempt")
 public class CollectionAttempt {
+
+    public enum Result { SUCCESS, INSUFFICIENT_FUNDS, ACCOUNT_BLOCKED, TECHNICAL_ERROR }
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -34,20 +34,21 @@ public class CollectionAttempt {
     @Column(name = "installment_id", nullable = false)
     private UUID installmentId;
 
+    /** 1 = jour J, 2 = J+1, 3 = J+3, 4 = J+7. */
     @Column(name = "attempt_number", nullable = false)
     private int attemptNumber;
 
     @Column(name = "attempt_date", nullable = false)
     private LocalDate attemptDate;
 
-    @Column(name = "idempotency_key", nullable = false, unique = true)
+    @Column(name = "idempotency_key", nullable = false, length = 96)
     private String idempotencyKey;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "result", nullable = false)
-    private AttemptResult result;
+    private Result result;
 
-    @Column(name = "amount", precision = 18, scale = 4)
+    @Column(name = "amount", precision = 19, scale = 4)
     private BigDecimal amount;
 
     @Column(name = "fincore_posting_id")
@@ -56,14 +57,8 @@ public class CollectionAttempt {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
-    @PrePersist
-    void onCreate() {
-        if (createdAt == null) {
-            createdAt = Instant.now();
-        }
-    }
-
     public UUID getId() { return id; }
+    public void setId(UUID id) { this.id = id; }
     public UUID getLoanId() { return loanId; }
     public void setLoanId(UUID loanId) { this.loanId = loanId; }
     public UUID getInstallmentId() { return installmentId; }
@@ -74,11 +69,12 @@ public class CollectionAttempt {
     public void setAttemptDate(LocalDate attemptDate) { this.attemptDate = attemptDate; }
     public String getIdempotencyKey() { return idempotencyKey; }
     public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
-    public AttemptResult getResult() { return result; }
-    public void setResult(AttemptResult result) { this.result = result; }
+    public Result getResult() { return result; }
+    public void setResult(Result result) { this.result = result; }
     public BigDecimal getAmount() { return amount; }
     public void setAmount(BigDecimal amount) { this.amount = amount; }
     public UUID getFincorePostingId() { return fincorePostingId; }
     public void setFincorePostingId(UUID fincorePostingId) { this.fincorePostingId = fincorePostingId; }
     public Instant getCreatedAt() { return createdAt; }
+    public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
 }

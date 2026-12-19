@@ -98,7 +98,7 @@ public class RiskService {
             if (schedule.isEmpty()) {
                 continue;
             }
-            int dpd = daysPastDue(schedule, businessDate);
+            int dpd = RepaymentInstallment.daysPastDue(schedule, businessDate);
             RiskClass riskClass = RiskClass.forDpd(dpd);
             boolean changed = loan.getDaysPastDue() != dpd
                     || !riskClass.name().equals(loan.getRiskClass());
@@ -128,17 +128,6 @@ public class RiskService {
             processed++;
         }
         return new RiskRunResult(businessDate, processed, penalties, true);
-    }
-
-    /** DPD = jours depuis la plus ancienne échéance non soldée (hors pénalités). */
-    static int daysPastDue(List<RepaymentInstallment> schedule, LocalDate date) {
-        return schedule.stream()
-                .filter(i -> i.scheduledRemaining().signum() > 0)
-                .map(RepaymentInstallment::getDueDate)
-                .filter(d -> d.isBefore(date))
-                .mapToInt(d -> (int) ChronoUnit.DAYS.between(d, date))
-                .max()
-                .orElse(0);
     }
 
     /**
