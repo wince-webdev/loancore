@@ -76,6 +76,58 @@ public class ContractPdfService {
         }
     }
 
+    /**
+     * Certificat de solde (RG-REP-06) émis à la clôture : atteste que toutes
+     * les échéances sont soldées et que le solde restant dû est nul.
+     */
+    public byte[] generateBalanceCertificate(Loan loan,
+                                             java.util.List<com.wince.loancore.loan.domain.RepaymentInstallment> installments) {
+        BigDecimal principalPaid = BigDecimal.ZERO;
+        BigDecimal interestPaid = BigDecimal.ZERO;
+        BigDecimal insurancePaid = BigDecimal.ZERO;
+        BigDecimal penaltyPaid = BigDecimal.ZERO;
+        for (var i : installments) {
+            principalPaid = principalPaid.add(i.getPrincipalPaid());
+            interestPaid = interestPaid.add(i.getInterestPaid());
+            insurancePaid = insurancePaid.add(i.getInsurancePaid());
+            penaltyPaid = penaltyPaid.add(i.getPenaltyPaid());
+        }
+        BigDecimal totalPaid = principalPaid.add(interestPaid).add(insurancePaid).add(penaltyPaid);
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream();
+             Document doc = new Document()) {
+            PdfWriter.getInstance(doc, out);
+            doc.open();
+            doc.add(new Paragraph("CERTIFICAT DE SOLDE", TITLE));
+            doc.add(new Paragraph("Pret n° " + loan.getLoanNumber(), HEADING));
+            doc.add(ParagraphsSpacer());
+            doc.add(body("Client : " + loan.getCustomerId()));
+            doc.add(body("Montant principal : " + money(loan.getPrincipal()) + " " + loan.getCurrency()));
+            doc.add(body("Date de decaissement : " + date(loan.getDisbursedAt())));
+            doc.add(body("Date de cloture : " + date(loan.getClosedAt())));
+            doc.add(ParagraphsSpacer());
+            doc.add(new Paragraph("Detail des remboursements", HEADING));
+            doc.add(body("Capital rembourse : " + money(principalPaid)));
+            doc.add(body("Interets payes : " + money(interestPaid)));
+            doc.add(body("Assurance payee : " + money(insurancePaid)));
+            doc.add(body("Penalites payees : " + money(penaltyPaid)));
+            doc.add(body("Total rembourse : " + money(totalPaid) + " " + loan.getCurrency()));
+            doc.add(ParagraphsSpacer());
+            doc.add(body("Solde restant du : 0 " + loan.getCurrency()));
+            doc.add(body("Le present certificat atteste que le pret reference ci-dessus "
+                    + "est integralement rembourse et cloture."));
+            doc.close();
+            return out.toByteArray();
+        } catch (DocumentException | java.io.IOException ex) {
+            throw new LoanCoreException(ErrorCode.INTERNAL_ERROR,
+                    "Generation du certificat de solde impossible : " + ex.getMessage());
+        }
+    }
+
+    private static String date(java.time.Instant instant) {
+        return instant == null ? "-" : DATE_FR.format(
+                instant.atZone(java.time.ZoneId.systemDefault()).toLocalDate());
+    }
+
     public static String sha256Hex(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));

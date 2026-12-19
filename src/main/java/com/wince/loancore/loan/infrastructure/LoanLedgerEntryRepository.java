@@ -16,5 +16,8 @@ public interface LoanLedgerEntryRepository extends JpaRepository<LoanLedgerEntry
     /** Écritures financières d'une journée (réconciliation RG-INT-06). */
     List<LoanLedgerEntry> findByCreatedAtBetweenAndFincorePostingIdNotNull(Instant from, Instant to);
 
+    /** Toutes les écritures d'une période (rapports RG-RPT-01). */
+    List<LoanLedgerEntry> findByCreatedAtBetween(Instant from, Instant to);
+
     boolean existsByExternalReference(String externalReference);
 }
