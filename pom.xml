@@ -14,6 +14,19 @@
 	<artifactId>loancore</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
 	<name>LoanCore</name>
+	<!-- Jetty épinglé : WireMock 3.9.2 (jetty12) est compilé contre Jetty 12.0.14 ;
+	     sans BOM, les transitives mélangent les versions (NoClassDefFoundError). -->
+	<dependencyManagement>
+		<dependencies>
+			<dependency>
+				<groupId>org.eclipse.jetty</groupId>
+				<artifactId>jetty-bom</artifactId>
+				<version>12.0.14</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
 	<description>LoanCore — moteur de crédit (simulation, scoring, octroi, décaissement, remboursement, risque)</description>
 	<properties>
 		<java.version>25</java.version>
@@ -119,6 +132,36 @@
 		<dependency>
 			<groupId>org.testcontainers</groupId>
 			<artifactId>testcontainers-postgresql</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<!-- WireMock : FinCore simulé pour les tests d'injection de pannes (L5, CA-INT-01) -->
+		<dependency>
+			<groupId>org.wiremock</groupId>
+			<artifactId>wiremock</artifactId>
+			<version>3.9.2</version>
+			<scope>test</scope>
+			<!-- WireMock core traîne Jetty 11 : on garde uniquement le Jetty 12.0.14 épinglé -->
+			<exclusions>
+				<exclusion><groupId>org.eclipse.jetty</groupId><artifactId>*</artifactId></exclusion>
+				<exclusion><groupId>org.eclipse.jetty.http2</groupId><artifactId>*</artifactId></exclusion>
+				<exclusion><groupId>org.eclipse.jetty.ee10</groupId><artifactId>*</artifactId></exclusion>
+				<exclusion><groupId>org.eclipse.jetty.security</groupId><artifactId>*</artifactId></exclusion>
+				<exclusion><groupId>org.eclipse.jetty.alpn</groupId><artifactId>*</artifactId></exclusion>
+			</exclusions>
+		</dependency>
+		<!-- Extension serveur HTTP Jetty 12 requise par WireMock 3.x -->
+		<dependency>
+			<groupId>org.wiremock</groupId>
+			<artifactId>wiremock-jetty12</artifactId>
+			<version>3.9.2</version>
+			<scope>test</scope>
+		</dependency>
+		<!-- Jetty 12 épinglé : évite le mélange de versions transitives de WireMock -->
+		<dependency>
+			<groupId>org.eclipse.jetty</groupId>
+			<artifactId>jetty-server</artifactId>
+			<version>12.0.14</version>
 			<scope>test</scope>
 		</dependency>
 

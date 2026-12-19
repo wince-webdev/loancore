@@ -1,12 +1,16 @@
 package com.wince.loancore.scoring.service;
 
 import com.wince.loancore.admin.infrastructure.SystemParamRepository;
+import com.wince.loancore.application.application.LoanOriginationPort;
 import com.wince.loancore.application.application.ScoringPort;
 import com.wince.loancore.application.domain.ApplicationStatus;
 import com.wince.loancore.application.domain.Decision;
 import com.wince.loancore.application.domain.LoanApplication;
 import com.wince.loancore.application.infrastructure.LoanApplicationRepository;
 import com.wince.loancore.compliance.application.AuditWriter;
+import com.wince.loancore.loan.domain.Loan;
+import com.wince.loancore.loan.domain.LoanStatus;
+import com.wince.loancore.loan.infrastructure.LoanRepository;
 import com.wince.loancore.integration.domain.CoreBankingGateway;
 import com.wince.loancore.product.domain.Product;
 import com.wince.loancore.product.infrastructure.ProductRepository;
@@ -57,6 +61,8 @@ public class ScoringService implements ScoringPort {
     private final ScoringResultRepository results;
     private final ScorecardService scorecards;
     private final CoreBankingGateway coreBanking;
+    private final LoanRepository loanRepository;
+    private final LoanOriginationPort loanOrigination;
     private final SystemParamRepository systemParams;
     private final AuditWriter audit;
     private final Clock clock;
@@ -69,6 +75,8 @@ public class ScoringService implements ScoringPort {
                           ScoringResultRepository results,
                           ScorecardService scorecards,
                           CoreBankingGateway coreBanking,
+                          LoanRepository loanRepository,
+                          LoanOriginationPort loanOrigination,
                           SystemParamRepository systemParams,
                           AuditWriter audit,
                           Clock clock,
@@ -79,6 +87,8 @@ public class ScoringService implements ScoringPort {
         this.results = results;
         this.scorecards = scorecards;
         this.coreBanking = coreBanking;
+        this.loanRepository = loanRepository;
+        this.loanOrigination = loanOrigination;
         this.systemParams = systemParams;
         this.audit = audit;
         this.clock = clock;
@@ -164,11 +174,49 @@ public class ScoringService implements ScoringPort {
                 java.util.Set.of(ApplicationStatus.SUBMITTED, ApplicationStatus.SCORED,
                         ApplicationStatus.UNDER_REVIEW, ApplicationStatus.NEEDS_INFO))
                 && app.getStatus() != ApplicationStatus.SUBMITTED;
+        // ── Données du portefeuille de prêts (L6) ────────────────────────
+        List<Loan> allLoans = loanRepository.findAll();
+        boolean hasActiveDefault = allLoans.stream()
+                .anyMatch(l -> l.getStatus() == LoanStatus.DEFAULTED);
+        int maxDaysPastDue = allLoans.stream()
+                .mapToInt(Loan::getDaysPastDue)
+                .max()
+                .orElse(0);
+        // Historique de remboursement : majoritairement déterminé par le prêt
+        // du client si elle existe, sinon NONE (pas d'historique propre à la demande)
+        Loan clientLoan = allLoans.stream()
+                .filter(l -> l.getCustomerId().equals(app.getCustomerId()))
+                .findFirst()
+                .orElse(null);
+        ScoringInputs.RepaymentHistory repaymentHistory;
+        if (clientLoan == null) {
+            repaymentHistory = ScoringInputs.RepaymentHistory.NONE;
+        } else if (clientLoan.getDaysPastDue() == 0) {
+            repaymentHistory = ScoringInputs.RepaymentHistory.CLEAN;
+        } else if (clientLoan.getDaysPastDue() <= 30) {
+            repaymentHistory = ScoringInputs.RepaymentHistory.LATE_LE_30;
+        } else {
+            repaymentHistory = ScoringInputs.RepaymentHistory.LATE_GT_30;
+        }
+        // Remplacer l'historique dans les inputs (remplace le NONE hardcodé)
+        inputs = new ScoringInputs(
+                inputs.debtToIncomeAfter(),
+                inputs.averageBalanceRatio(),
+                inputs.incomeRegularity(),
+                inputs.insufficientFundsRefusals(),
+                inputs.incomeCoherenceRatio(),
+                inputs.employmentType(),
+                inputs.seniorityMonths(),
+                repaymentHistory,
+                inputs.accountAgeMonths(),
+                inputs.ageYears(),
+                inputs.kycLevel(),
+                inputs.behaviorAvailable());
         ScoringContext context = new ScoringContext(
                 age, ageAtMaturity,
                 app.getKycLevelSnapshot(), product.getMinKycLevel(),
-                false, // KO-ACTIVE-DEFAULT / KO-DPD : prêts LoanCore pas encore en L4 (L6)
-                0,
+                hasActiveDefault,
+                maxDaysPastDue,
                 dti,
                 systemParams.decimalValue("dti_hard_cap").orElse(new BigDecimal("0.50")),
                 accountActive,
@@ -181,11 +229,13 @@ public class ScoringService implements ScoringPort {
         ScoringEngine.Outcome outcome = engine.evaluate(inputs, definition, context,
                 app.getRequestedAmount(), product.getAutoApprovalMaxAmount(), maxEligible);
 
-        return tx.execute(status -> persist(applicationId, firstScoring, scorecard, outcome, maxEligible));
+        return tx.execute(status -> persist(applicationId, firstScoring, scorecard, outcome,
+                maxEligible, product));
     }
 
     private ScoringRun persist(UUID applicationId, boolean firstScoring, ScorecardVersion scorecard,
-                               ScoringEngine.Outcome outcome, BigDecimal maxEligible) {
+                               ScoringEngine.Outcome outcome, BigDecimal maxEligible,
+                               Product product) {
         LoanApplication app = applications.findById(applicationId).orElseThrow();
 
         ScoringResult result = new ScoringResult();
@@ -219,7 +269,12 @@ public class ScoringService implements ScoringPort {
             if (target == ApplicationStatus.AUTO_REJECTED) {
                 app.setDecisionReason("Rejet automatique scoring : " + outcome.reasonCodes());
             }
-            applications.save(app);
+            LoanApplication approvedApp = applications.save(app);
+            if (target == ApplicationStatus.APPROVED) {
+                // RG-CTR-01 : comme pour une décision manuelle (ApplicationService.decide),
+                // l'auto-approbation émet immédiatement le contrat et le prêt CONTRACT_ISSUED.
+                loanOrigination.createFromApproval(approvedApp, product);
+            }
         }
         audit.write("APPLICATION_SCORED", null, "SYSTEM", "LoanApplication", applicationId,
                 "{\"score\":" + outcome.score() + ",\"grade\":\"" + outcome.grade()
