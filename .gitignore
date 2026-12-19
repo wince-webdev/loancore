@@ -41,6 +41,7 @@ build/
 hs_err_pid*.log
 replay_pid*.log
 *.log
+/*.txt
 
 ### Documents clients (volume local) ###
 storage/

@@ -59,6 +59,7 @@ loancore:
   storage:
     # Documents clients (RG-APP-03) : volume Docker en compose, ./storage en local.
     documents-path: ${LOANCORE_DOCUMENTS_PATH:./storage/documents}
+    contracts-path: ${LOANCORE_CONTRACTS_PATH:./storage/contracts}
 
 # =====================================================================
 # Actuator — santé / métriques (liveness & readiness pour Docker)
