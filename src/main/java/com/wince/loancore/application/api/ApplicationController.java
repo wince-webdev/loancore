@@ -178,7 +178,10 @@ public class ApplicationController {
             throw new LoanCoreException(ErrorCode.UNAUTHENTICATED, "Jeton FinCore requis.");
         }
         String role = auth.getAuthorities().stream()
-                .map(a -> a.getAuthority().replaceFirst("^ROLE_", ""))
+                .map(a -> a.getAuthority())
+                .filter(a -> a.startsWith("ROLE_"))
+                .map(a -> a.substring("ROLE_".length()))
+                .sorted()
                 .findFirst().orElse("CUSTOMER");
         return new Actor(UUID.fromString(jwt.getSubject()), role);
     }

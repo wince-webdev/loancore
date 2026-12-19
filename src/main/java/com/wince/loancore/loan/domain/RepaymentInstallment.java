@@ -1,0 +1,100 @@
+package com.wince.loancore.loan.domain;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.UUID;
+
+/** Échéance persistante du prêt (§7.3) — générée au décaissement. */
+@Entity
+@Table(name = "repayment_installment")
+public class RepaymentInstallment {
+
+    public enum Status { PENDING, PARTIALLY_PAID, PAID, OVERDUE }
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(name = "loan_id", nullable = false)
+    private UUID loanId;
+
+    @Column(name = "number", nullable = false)
+    private int number;
+
+    @Column(name = "due_date", nullable = false)
+    private LocalDate dueDate;
+
+    @Column(name = "principal_due", precision = 19, scale = 4, nullable = false)
+    private BigDecimal principalDue;
+
+    @Column(name = "interest_due", precision = 19, scale = 4, nullable = false)
+    private BigDecimal interestDue;
+
+    @Column(name = "insurance_due", precision = 19, scale = 4, nullable = false)
+    private BigDecimal insuranceDue;
+
+    @Column(name = "fee_due", precision = 19, scale = 4, nullable = false)
+    private BigDecimal feeDue;
+
+    @Column(name = "penalty_due", precision = 19, scale = 4, nullable = false)
+    private BigDecimal penaltyDue;
+
+    @Column(name = "principal_paid", precision = 19, scale = 4, nullable = false)
+    private BigDecimal principalPaid;
+
+    @Column(name = "interest_paid", precision = 19, scale = 4, nullable = false)
+    private BigDecimal interestPaid;
+
+    @Column(name = "insurance_paid", precision = 19, scale = 4, nullable = false)
+    private BigDecimal insurancePaid;
+
+    @Column(name = "penalty_paid", precision = 19, scale = 4, nullable = false)
+    private BigDecimal penaltyPaid;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status", nullable = false)
+    private Status status;
+
+    @Column(name = "paid_at")
+    private Instant paidAt;
+
+    public UUID getId() { return id; }
+    public void setId(UUID id) { this.id = id; }
+    public UUID getLoanId() { return loanId; }
+    public void setLoanId(UUID loanId) { this.loanId = loanId; }
+    public int getNumber() { return number; }
+    public void setNumber(int number) { this.number = number; }
+    public LocalDate getDueDate() { return dueDate; }
+    public void setDueDate(LocalDate dueDate) { this.dueDate = dueDate; }
+    public BigDecimal getPrincipalDue() { return principalDue; }
+    public void setPrincipalDue(BigDecimal principalDue) { this.principalDue = principalDue; }
+    public BigDecimal getInterestDue() { return interestDue; }
+    public void setInterestDue(BigDecimal interestDue) { this.interestDue = interestDue; }
+    public BigDecimal getInsuranceDue() { return insuranceDue; }
+    public void setInsuranceDue(BigDecimal insuranceDue) { this.insuranceDue = insuranceDue; }
+    public BigDecimal getFeeDue() { return feeDue; }
+    public void setFeeDue(BigDecimal feeDue) { this.feeDue = feeDue; }
+    public BigDecimal getPenaltyDue() { return penaltyDue; }
+    public void setPenaltyDue(BigDecimal penaltyDue) { this.penaltyDue = penaltyDue; }
+    public BigDecimal getPrincipalPaid() { return principalPaid; }
+    public void setPrincipalPaid(BigDecimal principalPaid) { this.principalPaid = principalPaid; }
+    public BigDecimal getInterestPaid() { return interestPaid; }
+    public void setInterestPaid(BigDecimal interestPaid) { this.interestPaid = interestPaid; }
+    public BigDecimal getInsurancePaid() { return insurancePaid; }
+    public void setInsurancePaid(BigDecimal insurancePaid) { this.insurancePaid = insurancePaid; }
+    public BigDecimal getPenaltyPaid() { return penaltyPaid; }
+    public void setPenaltyPaid(BigDecimal penaltyPaid) { this.penaltyPaid = penaltyPaid; }
+    public Status getStatus() { return status; }
+    public void setStatus(Status status) { this.status = status; }
+    public Instant getPaidAt() { return paidAt; }
+    public void setPaidAt(Instant paidAt) { this.paidAt = paidAt; }
+}

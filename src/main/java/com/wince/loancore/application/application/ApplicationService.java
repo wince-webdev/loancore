@@ -77,6 +77,7 @@ public class ApplicationService {
     private final Path documentsPath;
     private final TransactionTemplate tx;
     private final ScoringPort scoringPort;
+    private final LoanOriginationPort loanOrigination;
 
     public ApplicationService(LoanApplicationRepository applications,
                               ApplicationDocumentRepository documents,
@@ -87,6 +88,7 @@ public class ApplicationService {
                               Clock clock,
                               PlatformTransactionManager transactionManager,
                               ScoringPort scoringPort,
+                              LoanOriginationPort loanOrigination,
                               @Value("${loancore.storage.documents-path:./storage/documents}") String documentsPath) {
         this.applications = applications;
         this.documents = documents;
@@ -97,6 +99,7 @@ public class ApplicationService {
         this.clock = clock;
         this.tx = new TransactionTemplate(transactionManager);
         this.scoringPort = scoringPort;
+        this.loanOrigination = loanOrigination;
         this.documentsPath = Path.of(documentsPath);
     }
 
@@ -385,6 +388,7 @@ public class ApplicationService {
                     ? req.approvedAmount() : app.getRequestedAmount();
             int approvedTerm = req.approvedTermMonths() != null
                     ? req.approvedTermMonths() : app.getRequestedTermMonths();
+            Product approvedProduct = null;
             if (req.decision() == Decision.APPROVED) {
                 BigDecimal threshold = systemParams.decimalValue("supervisor_threshold_amount")
                         .orElse(new BigDecimal("5000000"));
@@ -393,8 +397,8 @@ public class ApplicationService {
                             "Montant supérieur au seuil superviseur (" + threshold
                                     + ") : un CREDIT_MANAGER doit décider.");
                 }
-                Product product = activeProduct(app.getProductId());
-                checkProductBounds(product, approvedAmount, approvedTerm);
+                approvedProduct = activeProduct(app.getProductId());
+                checkProductBounds(approvedProduct, approvedAmount, approvedTerm);
             }
             app.setDecidedBy(actor.id());
             app.setDecision(req.decision());
@@ -407,6 +411,10 @@ public class ApplicationService {
             app.transitionTo(req.decision() == Decision.APPROVED
                     ? ApplicationStatus.APPROVED : ApplicationStatus.REJECTED);
             LoanApplication saved = applications.save(app);
+            if (req.decision() == Decision.APPROVED) {
+                // RG-CTR-01 : le contrat est émis dès l'approbation (même transaction).
+                loanOrigination.createFromApproval(saved, approvedProduct);
+            }
             audit.write("APPLICATION_DECIDED_" + req.decision(), actor.id(), actor.role(),
                     "LoanApplication", saved.getId(),
                     "{\"decision\":\"" + req.decision() + "\"}");

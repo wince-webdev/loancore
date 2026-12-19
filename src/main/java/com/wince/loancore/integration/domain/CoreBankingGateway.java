@@ -34,4 +34,42 @@ public interface CoreBankingGateway {
 
     /** Résumé comportemental ; lève `CORE_BANKING_UNAVAILABLE` si FinCore est injoignable (mode dégradé L4). */
     BehaviorSummary behaviorSummary(UUID accountId, int months);
+
+    // ── Postings (L5, RG-L0-03/05) ─────────────────────────────────────
+
+    /** Une écriture équilibrée : compte client (`accountId`) ou compte système (`systemCode`). */
+    record PostingEntry(String accountId, String systemCode, String direction,
+                        java.math.BigDecimal amount, String currency) {
+        public static PostingEntry debitSystem(String systemCode, java.math.BigDecimal amount, String currency) {
+            return new PostingEntry(null, systemCode, "DEBIT", amount, currency);
+        }
+
+        public static PostingEntry creditAccount(UUID accountId, java.math.BigDecimal amount, String currency) {
+            return new PostingEntry(accountId.toString(), null, "CREDIT", amount, currency);
+        }
+
+        public static PostingEntry creditSystem(String systemCode, java.math.BigDecimal amount, String currency) {
+            return new PostingEntry(null, systemCode, "CREDIT", amount, currency);
+        }
+    }
+
+    /** Demande de posting équilibré vers FinCore (types en liste blanche L0). */
+    record PostingRequest(String type, String externalReference, String description,
+                          java.util.List<PostingEntry> entries) {
+    }
+
+    /** Accusé FinCore d'un posting exécuté. */
+    record PostingResult(UUID postingId, String externalReference, String status,
+                         java.math.BigDecimal amount, String currency) {
+    }
+
+    /**
+     * Exécute un posting idempotent (RG-DSB-02). Issue inconnue possible
+     * (panne technique après exécution) : le rejeu avec la même clé est
+     * sûr. Refus métier ⇒ {@link CoreBankingBusinessException}.
+     */
+    PostingResult createPosting(PostingRequest request, String idempotencyKey);
+
+    /** Retrouve un posting par référence externe (réconciliation/reprise, RG-L0-05). */
+    java.util.Optional<PostingResult> findPostingByExternalReference(String externalReference);
 }

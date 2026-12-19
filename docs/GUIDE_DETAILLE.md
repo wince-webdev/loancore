@@ -437,3 +437,52 @@ docker info
 - [x] `./mvnw verify` : **63/63, BUILD SUCCESS**
 
 > Reporté : `KO-ACTIVE-DEFAULT`/`KO-DPD` et le facteur historique réels (besoin des prêts, L6) ; pièces obligatoires par produit (non spécifiées au cahier) ; résilience complète FinCore (L5).
+
+---
+
+## Phase L5 — Contrat, signature, décaissement orchestré + résilience
+
+### 1. Objectif
+De l'approbation au premier franc décaissé : générer un contrat PDF immuable (SHA-256, valable 7 jours), le faire signer par le client à code de confirmation, puis orchestrer le décaissement côté FinCore **sans jamais risquer un double débit** — même en cas de timeout après exécution, de panne réseau ou de redémarrage en plein vol. Le tout testé en injection de pannes (WireMock + faussaire FinCore).
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Migration V6 | `db/migration/V6__create_loan_tables.sql` | `loan` (@Version optimiste), `repayment_installment`, `loan_ledger_entry` (trigger anti-UPDATE/DELETE) |
+| Port origination | `application/application/LoanOriginationPort.java` | `createFromApproval(application, product)` — appelé par la décision manuelle **et** l'auto-approbation du scoring |
+| Entités prêt | `loan/domain/{Loan,RepaymentInstallment,LoanLedgerEntry}.java` | 10 statuts, échéancier persisté, sous-grand-livre immuable |
+| Service prêt | `loan/application/LoanService.java` | origination (conditions figées du produit + décision), contrat PDF à l'approbation, lectures avec appartenance §6 |
+| Contrat PDF | `contract/application/ContractPdfService.java` | OpenPDF + SHA-256, empreinte stockée sur `loan` |
+| Décaissement | `disbursement/application/DisbursementService.java` | signature (code 6 chiffres), protocole 3 temps, retry/reprise/réconciliation, crons (reprise 60 s, réconciliation 02:00) |
+| API prêt | `loan/api/LoanController.java` | GET `/loans`, `/{id}`, `/{id}/schedule`, `/{id}/contract.pdf`, POST `/{id}/sign`, `/{id}/disbursement/retry` |
+| Résilience | `integration/infrastructure/{CircuitBreaker,HttpCoreBankingGateway}.java` + `CoreBankingBusinessException` | retry 3× backoff sur erreurs techniques **uniquement**, circuit breaker (5 échecs / 30 s), refus métier = définitif |
+| Fix scoring | `scoring/service/ScoringService.java` | l'auto-approbation (`AUTO_APPROVE`) crée désormais le prêt via `LoanOriginationPort` — même chemin que `ApplicationService.decide` |
+| Tests | `disbursement/.../LoanDisbursementApiTest` (7), `integration/.../HttpGatewayWireMockTest` (3), `CircuitBreakerTest` (2) | CA-DSB-01/02/03, CA-INT-01/02/03 |
+
+### 3. À savoir expliquer
+- **Protocole en 3 temps (RG-DSB-03 / RG-INT-04)** : (1) transaction locale `SIGNED → DISBURSING` + commit ; (2) appel HTTP FinCore **hors transaction** avec clé idempotente `loan-{id}-disbursement` ; (3) transaction locale `DISBURSING → ACTIVE` + échéances + écriture `DISBURSEMENT` au sous-grand-livre. **Jamais d'appel HTTP dans une transaction JPA ouverte.**
+- **Issue inconnue ≠ refus définitif (RG-DSB-04)** : timeout/5xx → la clé d'idempotence garantit qu'un rejeu ne décaisse jamais deux fois (CA-DSB-01 : « exécuté mais réponse perdue » → `DISBURSING`, reprise = 1 seule exécution FinCore). Un `409 ACCOUNT_NOT_ACTIVE` → `DISBURSEMENT_FAILED` définitif, aucune échéance, relance manuelle par `CREDIT_MANAGER` (CA-DSB-02).
+- **Cohérence éventuelle (RG-INT-05)** : un prêt bloqué en `DISBURSING` est rattrapable par `recoverStuckDisbursements()` qui relit FinCore via `GET /internal/postings?externalReference=` et finalise (CA-DSB-03). La réconciliation quotidienne (`reconcileYesterday`) compare montants et lève `RECON_MISMATCH` **sans jamais corriger tout seul** (CA-INT-03).
+- **Circuit breaker maison (RG-INT-03)** : 5 échecs consécutifs → ouvert 30 s → échecs rapides `CORE_BANKING_UNAVAILABLE` → demi-ouverture après 30 s → un succès le referme. Testable avec une horloge injectée (`CircuitBreakerTest`).
+- **Retry sélectif (RG-INT-02)** : 3 tentatives backoff exponentiel **uniquement** sur erreurs techniques (timeout, 5xx) et **uniquement** pour les appels idempotents ; un `4xx` métier n'est jamais rejoué (`HttpGatewayWireMockTest`).
+
+### 4. Pièges rencontrés
+1. **L'auto-approbation ne créait jamais de prêt (bug bloquant)** : `ScoringService` passait la demande en `APPROVED` sans appeler `LoanOriginationPort.createFromApproval` — seul `ApplicationService.decide` (décision manuelle) le faisait. Conséquence : les 7 tests L5 échouaient en `NoSuchElementException` sur `loans.findByApplicationId`. → injecter le port dans `ScoringService` et l'appeler dans `persist()` quand la cible est `APPROVED`, avec le même `product` que la simulation. Leçon : **tout chemin qui atteint `APPROVED` doit passer par la même porte d'origination** — deux chemins, une seule règle.
+2. **Variable locale `saved` en double** dans `persist()` (`ScoringResult saved` + `LoanApplication saved`) → `java.lang.Error: Unresolved compilation problem` transformé en 500 par le `GlobalExceptionHandler` (le filet ne distingue pas une `Error` d'une `RuntimeException`, donc le garde-fou « dossier laissé en SUBMITTED » ne s'applique pas). → renommer en `approvedApp`. Leçon : relire la sortie complète de Maven — un `compile` silencieux peut cacher une classe périmée dans `target/`.
+3. **Docker à l'arrêt = 7 erreurs trompeuses** : Testcontainers ne trouve pas de daemon → échec de chargement du contexte `IllegalState` pour **toute** la classe de tests, sans rapport avec le code. → `docker info` avant `./mvnw verify` (règle du guide : toujours vérifier le daemon).
+
+### 5. Vérifier
+```powershell
+docker info                                # daemon requis (Testcontainers)
+.\mvnw.cmd verify                          # 75 tests : +7 L5 (CA-DSB-01/02/03, réconciliation) +3 WireMock +2 circuit breaker
+```
+Scénario couvert par `LoanDisbursementApiTest` : approbation → contrat PDF (hash vérifié) → signature → posting équilibré (débits = crédits = 1 000 000) → 12 échéances (Σ capital = principal) → 1 écriture `DISBURSEMENT` au sous-grand-livre.
+
+### 6. État de sortie L5
+- [x] Contrat PDF émis à l'approbation (manuelle **et** automatique), SHA-256, validité 7 j
+- [x] Signature + décaissement idempotent en 3 temps, échéancier persisté, sous-grand-livre immuable
+- [x] Injection de pannes : timeout après exécution, refus 409, reprise, réconciliation — aucun double décaissement
+- [x] Retry/circuit breaker testés (WireMock + horloge contrôlée)
+- [x] `./mvnw verify` : **75/75, BUILD SUCCESS**
+
+> Reporté : remboursements, pénalités, rapports, audit de masse (phase L6 MUST) ; recouvrement avancé (L7) ; remboursement anticipé/rééchelonnement (L8).

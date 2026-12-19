@@ -25,11 +25,70 @@ public class FakeCoreBankingGatewayConfig {
         final Map<UUID, BehaviorSummary> behaviors = new ConcurrentHashMap<>();
         public volatile boolean failBehavior;
 
+        // ── Postings simulés (L5) ──────────────────────────────────────
+        public enum PostingMode { SUCCESS, BUSINESS_409, UNAVAILABLE, TIMEOUT_AFTER_EXECUTE }
+
+        public volatile PostingMode postingMode = PostingMode.SUCCESS;
+        final Map<String, PostingResult> postingsByKey = new ConcurrentHashMap<>();
+        final Map<String, PostingResult> postingsByRef = new ConcurrentHashMap<>();
+        public final Map<String, PostingRequest> requestsByKey = new ConcurrentHashMap<>();
+        public volatile int postingExecutions;
+
         public void reset() {
             customers.clear();
             accounts.clear();
             behaviors.clear();
             failBehavior = false;
+            postingMode = PostingMode.SUCCESS;
+            postingsByKey.clear();
+            postingsByRef.clear();
+            requestsByKey.clear();
+            postingExecutions = 0;
+        }
+
+        @Override
+        public PostingResult createPosting(PostingRequest request, String idempotencyKey) {
+            PostingResult already = postingsByKey.get(idempotencyKey);
+            if (already != null) {
+                return already; // rejeu idempotent : aucune seconde exécution
+            }
+            if (postingMode == PostingMode.BUSINESS_409) {
+                throw new com.wince.loancore.integration.domain.CoreBankingBusinessException(
+                        409, "ACCOUNT_NOT_ACTIVE", "Compte FinCore gelé (simulé)");
+            }
+            if (postingMode == PostingMode.UNAVAILABLE) {
+                throw new com.wince.loancore.shared.domain.LoanCoreException(
+                        com.wince.loancore.shared.domain.ErrorCode.CORE_BANKING_UNAVAILABLE,
+                        "FinCore simulé injoignable");
+            }
+            postingExecutions++;
+            BigDecimal amount = request.entries().stream()
+                    .filter(e -> "DEBIT".equals(e.direction()))
+                    .map(PostingEntry::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+            PostingResult result = new PostingResult(UUID.randomUUID(),
+                    request.externalReference(), "COMPLETED", amount,
+                    request.entries().get(0).currency());
+            postingsByKey.put(idempotencyKey, result);
+            postingsByRef.put(request.externalReference(), result);
+            requestsByKey.put(idempotencyKey, request);
+            if (postingMode == PostingMode.TIMEOUT_AFTER_EXECUTE) {
+                throw new com.wince.loancore.shared.domain.LoanCoreException(
+                        com.wince.loancore.shared.domain.ErrorCode.CORE_BANKING_UNAVAILABLE,
+                        "Timeout simulé APRÈS exécution du posting");
+            }
+            return result;
+        }
+
+        @Override
+        public Optional<PostingResult> findPostingByExternalReference(String externalReference) {
+            return Optional.ofNullable(postingsByRef.get(externalReference));
+        }
+
+        /** Altère le montant stocké d'un posting (test de réconciliation). */
+        public void tamperPostingAmount(String externalReference, BigDecimal newAmount) {
+            PostingResult original = postingsByRef.get(externalReference);
+            postingsByRef.put(externalReference, new PostingResult(original.postingId(),
+                    original.externalReference(), original.status(), newAmount, original.currency()));
         }
 
         public void registerCustomer(UUID id, String kycLevel) {
