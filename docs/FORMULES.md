@@ -133,3 +133,69 @@ DTI = (autres charges mensuelles + Ã©chÃ©ance totale du nouveau prÃªt) / revenu 
 - exemple : revenu 300 000, charges 0, Ã©chÃ©ance visÃ©e 130 600 â†’
   DTI = 43,5 % (< 50 %, pas de KO) mais > 33 % â†’ contre-proposition au
   montant dont l'Ã©chÃ©ance â‰¤ 99 000 (33 % Ã— 300 000).
+
+## 11. Allocation d'un remboursement (L6 — RG-REP-02)
+
+```
+pour chaque échéance non soldée, par numéro croissant :
+    pénalités ? assurance ? intérêts ? capital
+montant restant sur l'échéance suivante dès qu'une composante est soldée
+```
+
+Chaque composante est plafonnée à son reste dû (`dû - payé`, jamais négatif) :
+`S allocations = montant payé` exactement, et un paiement partiel laisse
+l'échéance `PARTIALLY_PAID`.
+
+**Exemple (CA-REP-01)** — échéance n° 1 : capital 78 849, intérêts 10 000,
+pénalité 500 ; échéance n° 2 : capital 80 000, intérêts 9 000. Paiement
+**100 000** :
+
+| Échéance | Pénalité | Assurance | Intérêts | Capital |
+|---|---:|---:|---:|---:|
+| 1 | 500 | 0 | 10 000 | 78 849 |
+| 2 | 0 | 0 | 9 000 | 1 651 |
+
+Échéance 1 soldée (89 349), excédent 10 651 imputé à l'échéance 2.
+
+## 12. Pénalité de retard (L6 — RG-COL-02)
+
+```
+jours imputables   = jours de retard - penalty_grace_days   (si > 0)
+pénalité cible     = échu impayé × taux journalier × jours imputables
+pénalité due       = min(cible, échu impayé × late_penalty_cap_percent)
+delta enregistré   = pénalité due - déjà accumulée          (si > 0)
+```
+
+- **Pas d'anatocisme** : la base est l'échu impayé (capital + intérêts +
+  assurance + frais restants), jamais les pénalités déjà accumulées.
+- La cible est **recalculée** à chaque exécution : un jour non traité est
+  rattrapé le lendemain ; une même journée ne peut pas être comptée deux fois
+  (référence `PEN-{échéance}-{date}` + `job_run`).
+- Plafond calculé en arrondi **DOWN** pour ne jamais le dépasser.
+
+**Exemple** — échu 89 349, taux 0,1 %/j, grâce 3 j, plafond 10 %, J = 10 :
+
+- jours imputables = 7 ; cible = 89 349 × 0,001 × 7 = 625,443 ? **625**
+- plafond = 89 349 × 0,10 = **8 934** (atteint vers J = 103, puis stable)
+
+## 13. PAR, balance âgée et provisions (L6 — RG-RPT-02/03/04)
+
+```
+encours total   = S capital restant dû des prêts ACTIVE + DEFAULTED
+PAR30 (resp. 90) = encours des prêts dont DPD > 30 (resp. 90) / encours total
+provision classe = encours de la classe × provision_rate_<CLASSE>
+```
+
+Balance âgée : tranches `0`, `1-30`, `31-60`, `61-90`, `>90` sur le DPD.
+Taux de provision (paramétrables, V7) : 1 %, 5 %, 25 %, 50 %, 100 %.
+
+**Exemple (CA-RPT-01)** :
+
+| Prêt | Encours | DPD | Classe | Provision |
+|---|---:|---:|---|---:|
+| A | 1 000 000 | 0 | PERFORMING | 10 000 |
+| B | 500 000 | 45 | SUBSTANDARD | 125 000 |
+| C | 300 000 | 100 | LOSS | 300 000 |
+
+Encours total = **1 800 000** · PAR30 = 800 000 / 1 800 000 = **44,4444 %**
+· PAR90 = 300 000 / 1 800 000 = **16,6667 %** · provisions = **435 000**.

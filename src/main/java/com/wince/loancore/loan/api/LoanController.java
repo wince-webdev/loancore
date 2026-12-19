@@ -2,6 +2,7 @@ package com.wince.loancore.loan.api;
 
 import com.wince.loancore.disbursement.application.DisbursementService;
 import com.wince.loancore.loan.application.LoanService;
+import com.wince.loancore.repayment.application.RepaymentService;
 import com.wince.loancore.loan.domain.Loan;
 import com.wince.loancore.loan.domain.LoanStatus;
 import com.wince.loancore.product.domain.Product;
@@ -44,12 +45,14 @@ public class LoanController {
 
     private final LoanService loans;
     private final DisbursementService disbursement;
+    private final RepaymentService repayments;
     private final ProductRepository products;
 
     public LoanController(LoanService loans, DisbursementService disbursement,
-                          ProductRepository products) {
+                          RepaymentService repayments, ProductRepository products) {
         this.loans = loans;
         this.disbursement = disbursement;
+        this.repayments = repayments;
         this.products = products;
     }
 
@@ -110,6 +113,25 @@ public class LoanController {
                     .body(pdf);
         } catch (IOException ex) {
             throw new LoanCoreException(ErrorCode.INTERNAL_ERROR, "Contrat PDF introuvable sur le stockage.");
+        }
+    }
+
+    @Operation(summary = "Certificat de solde",
+            description = "PDF émis à la clôture du prêt (RG-REP-06)")
+    @GetMapping("/{id}/balance-certificate.pdf")
+    public ResponseEntity<byte[]> balanceCertificate(Authentication auth, @PathVariable UUID id) {
+        var actor = actor(auth);
+        Loan loan = loans.visibleTo(actor.id(), actor.role(), id);
+        try {
+            byte[] pdf = Files.readAllBytes(repayments.balanceCertificatePath(loan));
+            return ResponseEntity.ok()
+                    .contentType(MediaType.APPLICATION_PDF)
+                    .header(HttpHeaders.CONTENT_DISPOSITION,
+                            "attachment; filename=\"certificat-solde-" + loan.getLoanNumber() + ".pdf\"")
+                    .body(pdf);
+        } catch (IOException ex) {
+            throw new LoanCoreException(ErrorCode.RESOURCE_NOT_FOUND,
+                    "Certificat de solde indisponible : le prêt n'est pas clôturé.");
         }
     }
 

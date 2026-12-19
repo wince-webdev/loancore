@@ -48,6 +48,10 @@ public interface CoreBankingGateway {
             return new PostingEntry(accountId.toString(), null, "CREDIT", amount, currency);
         }
 
+        public static PostingEntry debitAccount(UUID accountId, java.math.BigDecimal amount, String currency) {
+            return new PostingEntry(accountId.toString(), null, "DEBIT", amount, currency);
+        }
+
         public static PostingEntry creditSystem(String systemCode, java.math.BigDecimal amount, String currency) {
             return new PostingEntry(null, systemCode, "CREDIT", amount, currency);
         }

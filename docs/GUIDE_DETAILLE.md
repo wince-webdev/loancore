@@ -486,3 +486,95 @@ ScÃ©nario couvert par `LoanDisbursementApiTest` : approbation â†’ contrat PDF (h
 - [x] `./mvnw verify` : **75/75, BUILD SUCCESS**
 
 > ReportÃ© : remboursements, pÃ©nalitÃ©s, rapports, audit de masse (phase L6 MUST) ; recouvrement avancÃ© (L7) ; remboursement anticipÃ©/rÃ©Ã©chelonnement (L8).
+
+---
+
+## Phase L6 — Remboursements, retards, pénalités et rapports
+
+### 1. Objectif
+Encaisser les remboursements sans jamais débiter deux fois, répartir chaque
+franc dans l'ordre contractuel (pénalités ? assurance ? intérêts ? capital),
+suivre les retards et les pénalités jour après jour, classer le risque,
+provisionner et exposer les indicateurs de pilotage (PAR30/PAR90) — le tout
+**rejouable** : relancer une journée ne double ni un prélèvement, ni une
+pénalité, ni une relance.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Migration V7 | `db/migration/V7__create_repayment_tables.sql` | `payment`, `collection_attempt`, `risk_snapshot`, taux de provision par classe |
+| Allocation | `repayment/domain/{AllocationPlan,AllocationPlanner}.java` | fonction **pure** : échéance la plus ancienne d'abord, puis pénalités ? assurance ? intérêts ? capital, excédent en cascade |
+| Encaissement | `repayment/application/RepaymentService.java` | protocole 3 temps, idempotence (`Idempotency-Key`), verrou pessimiste, reprise, clôture + certificat |
+| Prélèvement auto | `repayment/application/CollectionService.java` | plan J / J+1 / J+3 / J+7, clé `loan-{id}-inst-{n}-attempt-{k}`, pas de nouvelle tentative tant qu'un paiement est `PENDING` |
+| Retards & risque | `reporting/application/RiskService.java` | DPD, classification RG-COL-03, pénalités plafonnées, passage `DEFAULTED` / retour `ACTIVE` |
+| Rapports | `reporting/application/ReportingService.java` | portfolio + PAR30/90, aging, provisioning, cashflow, `risk_snapshot` quotidien |
+| Exécutions | `batch/**` (`JobRun`, `JobRunService`) | idempotence par `(job_name, business_date)`, `ON CONFLICT DO NOTHING` |
+| API | `repayment/api/{RepaymentController,AdminJobController}.java`, `reporting/api/ReportController.java` | remboursement, historique, rapports, relance des jobs |
+| Certificat | `contract/application/ContractPdfService#generateBalanceCertificate` | PDF de solde à la clôture (RG-REP-06) |
+| Tests | `AllocationPlannerTest` (4), `RepaymentApiTest` (8), `RiskAndReportingApiTest` (7) | CA-REP-01/02/03, CA-COL-01/02, CA-RPT-01 |
+
+### 3. À savoir expliquer
+- **Allocation (RG-REP-02)** : on parcourt les échéances par numéro croissant ;
+  dans chacune, l'ordre est *pénalités ? assurance ? intérêts ? capital* ;
+  l'excédent glisse sur la suivante ; une échéance partiellement servie reste
+  `PARTIALLY_PAID`. La formule est une fonction pure, donc testable à la main
+  (CA-REP-01) et rejouable à l'identique.
+- **Même protocole que le décaissement (RG-INT-04)** : (1) transaction courte
+  avec `SELECT … FOR UPDATE` sur le prêt, calcul du plan, `payment PENDING` ;
+  (2) appel FinCore **hors transaction** avec une clé déterministe
+  (`lc-rep-{paymentId}`) ; (3) transaction courte d'application du plan,
+  écritures du sous-grand-livre, clôture éventuelle.
+- **Idempotence à deux niveaux** : la clé client (`Idempotency-Key`, unique
+  en base) garantit « une requête rejouée = un seul paiement » ; la clé FinCore
+  garantit « un rejeu après timeout = un seul débit ». L'état `PENDING` est
+  rattrapable par la reprise (`recoverPendingPayments`) qui relit FinCore par
+  `externalReference` avant de finaliser (RG-INT-05).
+- **Concurrence (RG-REP-07)** : deux remboursements simultanés sont sérialisés
+  par le verrou pessimiste (et un verrou applicatif par prêt pour ne pas
+  planifier sur un état non encore appliqué) ; CA-REP-02 envoie 20 paiements
+  concurrents et vérifie que l'encours baisse exactement du total alloué.
+- **Dérivation du capital (RG-REP-05)** : `outstanding_principal` est recalculé
+  comme `principal - S principal_paid`, jamais décrémenté « à la main ».
+- **DPD et classification (RG-COL-01/03)** : DPD = jours depuis la plus
+  ancienne échéance non soldée (hors pénalités) ; 0 ? `PERFORMING`, 1-30 ?
+  `WATCH`, 31-60 ? `SUBSTANDARD`, 61-90 ? `DOUBTFUL`, > 90 ? `LOSS` +
+  `DEFAULTED` ; régularisation complète ? retour `ACTIVE`.
+- **Pénalité (RG-COL-02)** : `échu impayé × taux journalier × jours après
+  grâce`, plafonnée à `late_penalty_cap_percent` de l'échu, sans anatocisme.
+  La cible est recalculée à chaque exécution : un jour manqué est **rattrapé**
+  le lendemain, et un rejeu ne crée rien (le delta est nul).
+- **Rapports (RG-RPT-01..06)** : PAR30/90 = encours en risque / encours total ;
+  la balance âgée et les provisions par classe sortent des mêmes données ;
+  l'instantané quotidien (`UNIQUE (snapshot_date)`) trace l'évolution.
+- **Idempotence des batchs (RG-COL-07)** : `job_run` réserve la journée
+  (`ON CONFLICT DO NOTHING`) ; en plus, chaque pénalité porte
+  `PEN-{échéance}-{date}` et chaque tentative a son créneau unique.
+
+### 4. Pièges rencontrés
+1. **`JobRunService.begin` renvoyait « déjà en cours » pour la ligne qu'il venait d'insérer** : la ligne fraîche est `RUNNING`, or tout `RUNNING` était traité comme « une autre instance travaille » ? les jobs ne s'exécutaient jamais (7 tests L6 rouges d'un coup). ? `tryInsert` renvoie 1 quand *nous* avons réservé la journée : `inserted == 1 ? à nous`. Leçon : distinguer « je viens de réserver » de « quelqu'un d'autre a réservé » avec le résultat de l'insertion, pas avec l'état relu.
+2. **Pénalité calculée en incréments journaliers** : une exécution isolée n'accumulait qu'un jour, et un jour manqué était perdu. ? recalculer la **cible** `échu × taux × jours` et enregistrer le delta (plafonné) : convergence exacte, rattrapage automatique, rejeu neutre.
+3. **Le décaissement compte dans le faux FinCore** : les tests de remboursement assermentaient `postingExecutions == 1` alors que la signature en avait déjà produit un. ? remettre le compteur à zéro après activation (les postings de décaissement restent dans `requestsByKey`).
+4. **Double `save` d'une entité détachée versionnée** : `loan.setStatus(...)` puis `save` sur une instance dont la version a été incrémentée par un premier `save` ignoré ? `ObjectOptimisticLockingFailureException`. ? regrouper toutes les modifications avant un seul `save` (ou récupérer l'instance renvoyée).
+5. **`TRUNCATE` obligatoire dans les tests de rapports** : le trigger d'immuabilité interdit `DELETE` sur `loan_ledger_entry` ; `TRUNCATE TABLE loan, risk_snapshot CASCADE` vide les dépendances sans déclencher de trigger ligne, ce qui rend les agrégats déterministes.
+
+### 5. Vérifier
+```powershell
+docker info
+.\mvnw.cmd verify   # 94 tests : +19 L6 (4 allocation, 8 remboursements, 7 risque/rapports)
+```
+Scénarios couverts : allocation en cascade (CA-REP-01), 20 paiements
+concurrents (CA-REP-02), rejeu de clé (CA-REP-03), timeout après exécution
+récupéré sans second débit, 100 jours simulés (CA-COL-01), journée rejouée
+(CA-COL-02), PAR30/PAR90/provisions calculés à la main (CA-RPT-01).
+
+### 6. État de sortie L6
+- [x] Remboursement manuel idempotent, allocation ordonnée, sous-grand-livre et clôture avec certificat
+- [x] Prélèvement automatique J/J+1/J+3/J+7 et protection contre un double débit en cas d'issue inconnue
+- [x] DPD, classification, pénalités plafonnées et rapports de base, tous rejouables
+- [x] Scoring : `KO-ACTIVE-DEFAULT`, `KO-DPD` et l'historique sont désormais réels, **limités aux prêts du demandeur**
+- [x] `.\mvnw.cmd verify` : **94/94, BUILD SUCCESS**
+
+> Reporté : recouvrement avancé (tâches assignées, promesses de paiement,
+> relances outbox, passage en perte) ? L7 ; remboursement anticipé,
+> rééchelonnement et contre-passation ? L8 ; courus d'intérêts et
+> provisionnement comptabilisés dans FinCore (COULD) ? L9.

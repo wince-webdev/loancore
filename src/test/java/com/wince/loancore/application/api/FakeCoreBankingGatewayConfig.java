@@ -29,6 +29,8 @@ public class FakeCoreBankingGatewayConfig {
         public enum PostingMode { SUCCESS, BUSINESS_409, UNAVAILABLE, TIMEOUT_AFTER_EXECUTE }
 
         public volatile PostingMode postingMode = PostingMode.SUCCESS;
+        /** Code métier renvoyé en mode BUSINESS_409 (ex. ACCOUNT_NOT_ACTIVE, INSUFFICIENT_FUNDS). */
+        public volatile String businessCode = "ACCOUNT_NOT_ACTIVE";
         final Map<String, PostingResult> postingsByKey = new ConcurrentHashMap<>();
         final Map<String, PostingResult> postingsByRef = new ConcurrentHashMap<>();
         public final Map<String, PostingRequest> requestsByKey = new ConcurrentHashMap<>();
@@ -40,21 +42,27 @@ public class FakeCoreBankingGatewayConfig {
             behaviors.clear();
             failBehavior = false;
             postingMode = PostingMode.SUCCESS;
+            businessCode = "ACCOUNT_NOT_ACTIVE";
             postingsByKey.clear();
             postingsByRef.clear();
             requestsByKey.clear();
             postingExecutions = 0;
         }
 
+        /**
+         * {@code synchronized} : le test de concurrence (CA-REP-02) appelle ce
+         * faux FinCore depuis 20 fils ; la section critique doit rester atomique
+         * (contrôle de doublon + compteur exacts).
+         */
         @Override
-        public PostingResult createPosting(PostingRequest request, String idempotencyKey) {
+        public synchronized PostingResult createPosting(PostingRequest request, String idempotencyKey) {
             PostingResult already = postingsByKey.get(idempotencyKey);
             if (already != null) {
                 return already; // rejeu idempotent : aucune seconde exécution
             }
             if (postingMode == PostingMode.BUSINESS_409) {
                 throw new com.wince.loancore.integration.domain.CoreBankingBusinessException(
-                        409, "ACCOUNT_NOT_ACTIVE", "Compte FinCore gelé (simulé)");
+                        409, businessCode, "Refus métier FinCore simulé (" + businessCode + ")");
             }
             if (postingMode == PostingMode.UNAVAILABLE) {
                 throw new com.wince.loancore.shared.domain.LoanCoreException(

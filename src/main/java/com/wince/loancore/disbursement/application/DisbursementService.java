@@ -261,32 +261,46 @@ public class DisbursementService {
         return recovered;
     }
 
-    /** Réconciliation quotidienne (RG-INT-06) : tout écart ⇒ alerte audit, jamais de correction auto. */
+    /**
+     * Réconciliation quotidienne (RG-INT-06) : tout écart ⇒ alerte audit,
+     * jamais de correction auto. Un posting FinCore peut couvrir plusieurs
+     * écritures du sous-grand-livre (un remboursement = capital + intérêts +
+     * pénalités + assurance) : on compare donc le <strong>total par référence
+     * externe</strong>, pas chaque ligne isolément.
+     */
     public int reconcileYesterday() {
         var now = clock.instant();
         var from = now.minus(java.time.Duration.ofDays(1));
+        var entriesByReference = ledger.findByCreatedAtBetweenAndFincorePostingIdNotNull(from, now)
+                .stream()
+                .filter(e -> e.getExternalReference() != null)
+                .collect(java.util.stream.Collectors.groupingBy(
+                        LoanLedgerEntry::getExternalReference));
         int mismatches = 0;
-        for (var entry : ledger.findByCreatedAtBetweenAndFincorePostingIdNotNull(from, now)) {
-            if (entry.getExternalReference() == null) {
-                continue;
-            }
+        for (var group : entriesByReference.entrySet()) {
+            String reference = group.getKey();
+            var entries = group.getValue();
+            java.math.BigDecimal localTotal = entries.stream()
+                    .map(LoanLedgerEntry::getAmount)
+                    .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
             try {
-                var posting = coreBanking.findPostingByExternalReference(entry.getExternalReference());
+                var posting = coreBanking.findPostingByExternalReference(reference);
                 boolean mismatch = posting.isEmpty()
-                        || posting.get().amount().compareTo(entry.getAmount()) != 0
-                        || !posting.get().postingId().equals(entry.getFincorePostingId());
+                        || posting.get().amount().compareTo(localTotal) != 0
+                        || entries.stream().anyMatch(e ->
+                                !posting.get().postingId().equals(e.getFincorePostingId()));
                 if (mismatch) {
                     mismatches++;
-                    log.warn("RECON-MISMATCH {} : écriture {} vs FinCore {}",
-                            entry.getExternalReference(), entry.getAmount(), posting);
+                    log.warn("RECON-MISMATCH {} : écritures {} vs FinCore {}",
+                            reference, localTotal, posting);
                     tx.execute(status -> {
-                        audit.write("RECON_MISMATCH", null, "SYSTEM", "Loan", entry.getLoanId(),
-                                "{\"externalReference\":\"" + entry.getExternalReference() + "\"}");
+                        audit.write("RECON_MISMATCH", null, "SYSTEM", "Loan", entries.get(0).getLoanId(),
+                                "{\"externalReference\":\"" + reference + "\"}");
                         return null;
                     });
                 }
             } catch (RuntimeException ex) {
-                log.warn("Réconciliation impossible pour {} : {}", entry.getExternalReference(), ex.getMessage());
+                log.warn("Réconciliation impossible pour {} : {}", reference, ex.getMessage());
             }
         }
         return mismatches;

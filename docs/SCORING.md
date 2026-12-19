@@ -28,8 +28,8 @@ de grille = même score. Un `rescore` crée un nouveau résultat sans jamais
 | `KO-AGE-MIN` | moins de 18 ans |
 | `KO-AGE-MAX` | âge à l'échéance > `max_age_at_maturity_years` (65) |
 | `KO-KYC` | niveau KYC < niveau minimal du produit |
-| `KO-ACTIVE-DEFAULT` | prêt actif en défaut (activé en L6, aucun prêt avant) |
-| `KO-DPD` | retard > 30 j sur un prêt actif (L6) |
+| `KO-ACTIVE-DEFAULT` | un prêt du **demandeur** est `DEFAULTED` (L6) |
+| `KO-DPD` | retard > 30 j sur un prêt du **demandeur** (L6) |
 | `KO-DTI` | taux d'endettement après prêt > plafond dur (50 %) |
 | `KO-ACCOUNT` | compte de décaissement non `ACTIVE` |
 | `KO-DUPLICATE` | autre demande active sur le même produit |
@@ -85,7 +85,7 @@ grand multiple de 10 000 XOF dont le DTI reste ≤ plafond produit.
 | Âge, niveau KYC | instantané figé à la soumission (FinCore) |
 | Solde moyen, régularité, refus, ancienneté compte, entrées | `behavior-summary` FinCore (grand livre, L0) |
 | Échéance du nouveau prêt | moteur de simulation L2 |
-| Historique LoanCore | `NONE` en L4 (70 pts) — calculé depuis les prêts en L6 |
+| Historique LoanCore | prêt le plus récent **du client** (L6) : aucun → `NONE`, DPD 0 → `CLEAN`, ≤ 30 → `LATE_LE_30`, > 30 → `LATE_GT_30` |
 
 ## 7. Mode dégradé (RG-SCO-08)
 
