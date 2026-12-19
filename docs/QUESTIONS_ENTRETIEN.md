@@ -580,7 +580,85 @@ alimentent la décision.
 
 ---
 
-## 12. Mots-clés à savoir placer
+## 12. Remboursement anticipé et rééchelonnement (phase L8)
+
+### Q88. « Comment calcules-tu un devis de solde ? »
+`capital restant + intérêts courus + pénalités + indemnité` (RG-EAR-01).
+Les intérêts courus courent depuis la dernière échéance sur la base
+**30/360** (`capital × taux annuel × jours / 360`). L'indemnité =
+`taux du produit × capital`, **plafonnée aux intérêts restants** : on ne
+facture jamais plus que le manque à gagner réel de la banque.
+
+### Q89. « Que se passe-t-il quand le client solde son prêt ? »
+Le posting débite le compte de remboursement du total et crédite portefeuille,
+revenus d'intérêts (courus), pénalités et frais (indemnité). Ensuite les
+échéances restantes sont annulées (marquées payées, intérêts non courus
+abandonnés), une écriture de capital par échéance ramène le sous-grand-livre à
+zéro, le prêt passe `CLOSED` et le certificat de solde PDF est généré
+(RG-EAR-02).
+
+### Q90. « Comment fonctionne un remboursement partiel ? »
+Il passe par le protocole d'allocation normal (3 temps), puis les échéances
+**non soldées** sont recalculées sur le capital restant : `REDUCE_TERM` garde la
+mensualité et raccourcit la durée, `REDUCE_INSTALLMENT` garde la durée et
+allège la mensualité. On réécrit `dû = payé + nouvelle part` : l'historique
+déjà payé n'est jamais modifié (RG-EAR-03). Une ligne `early_repayment` unique
+par paiement garantit que le recalcul n'est appliqué qu'une fois au rejeu.
+
+### Q91. « Pourquoi 30/360 et pas les jours réels ? »
+C'est la convention standard des crédits à échéances mensuelles : chaque mois
+vaut 30 jours, ce qui rend les intérêts courus linéaires et reproductibles.
+Exemple : du 19/01 au 03/02 = 30 + (3 − 19) = 14 jours.
+
+### Q92. « Comment rééchelonne-t-on un prêt ? »
+`POST /loans/{id}/reschedule` par un `CREDIT_MANAGER`, motif obligatoire,
+uniquement sur un prêt en retard (RG-RES-01). On recalcule les échéances
+restantes sur un terme allongé et/ou un nouveau taux, on marque
+`loan.restructured = true` (visible dans les rapports), on passe par
+`RESCHEDULED` puis `ACTIVE` et on conserve une ligne `loan_reschedule`
+(ancien/nouvel échéancier, ancien/nouveau taux).
+
+### Q93. « Comment garantis-tu qu'un remboursement anticipé rejoué ne débite pas deux fois ? »
+Même mécanique qu'en L6 : clé `Idempotency-Key` unique côté paiement et clé
+FinCore déterministe (`lc-ear-{paymentId}`). Le contrôle « paiement déjà
+existant » est évalué **avant** le contrôle du statut du prêt, sinon un rejeu
+après clôture renverrait 409 au lieu de la réponse initiale.
+
+---
+
+## 13. Contre-passation et AML crédit (phase L9)
+
+### Q94. « Comment contre-passes-tu un paiement sans casser le grand livre ? »
+On n'efface jamais : le sous-grand-livre est immuable. On ajoute des écritures
+`REVERSAL` en `DEBIT` (l'inverse des `CREDIT` du paiement), on remet
+`payé = max(0, payé − allocation)` sur les échéances, on re-dérive l'encours
+(`capital − Σ principal payé`) et le paiement passe `REVERSED`. Côté FinCore,
+un posting `LOAN_REVERSAL` compensatoire débite les comptes système et crédite
+le compte client, avec une clé idempotente déterministe.
+
+### Q95. « Comment garantis-tu qu'une contre-passation n'est pas rejouée ? »
+Une table `payment_reversal` avec `payment_id UNIQUE` et un statut
+`PENDING/COMPLETED/FAILED` : une `PENDING` (panne après exécution FinCore)
+est reprise avec la même clé de posting, une `COMPLETED` renvoie 409. La clé
+`lc-rev-{paymentId}` garantit qu'un rejeu ne débite jamais deux fois.
+
+### Q96. « Que refuses-tu de contre-passer, et pourquoi ? »
+Un paiement qui a soldé le prêt (`CLOSED`) ou un remboursement anticipé total :
+il faudrait rouvrir le prêt et reconstituer l'échéancier annulé, ce qui est une
+opération comptable à part. On renvoie un `409` explicite plutôt qu'un état
+faux. Le statut `REVERSED` est aussi refusé au rejeu de la clé de paiement
+d'origine.
+
+### Q97. « Quelles règles AML as-tu implémentées ? »
+`LOAN-AML-002` (remboursement total anticipé à moins de 30 jours du
+décaissement) et `LOAN-AML-003` (au moins 3 remboursements par des tiers,
+acteur différent du client), avec une alerte unique par règle et par prêt.
+`LOAN-AML-001` (retrait externe > 90 % dans l'heure) dépend des mouvements du
+grand livre FinCore hors LoanCore : documenté comme non calculable localement.
+
+---
+
+## 14. Mots-clés à savoir placer
 
 `ACID`, `idempotence`, `partie double`, `verrou pessimiste`,
 `SELECT … FOR UPDATE`, `deadlock`, `isolation`, `JWT HS256`,
@@ -592,4 +670,8 @@ alimentent la décision.
 `injection de pannes`, `WireMock`, `allocation en cascade`, `DPD`,
 `PAR30`/`PAR90`, `balance âgée`, `provisions`, `classe de risque`,
 `job idempotent`, `ON CONFLICT DO NOTHING`, `rattrapage`, `plafond`,
-`sous-grand-livre dérivé`, `certificat de solde`.
+`sous-grand-livre dérivé`, `certificat de solde`, `30/360`,
+`intérêts courus`, `indemnité de remboursement anticipé`,
+`réduction de durée`, `réduction d'échéance`, `rééchelonnement`,
+`restructuration`, `contre-passation`, `écriture compensatoire`,
+`AML`, `alerte`, `déduplication`.`

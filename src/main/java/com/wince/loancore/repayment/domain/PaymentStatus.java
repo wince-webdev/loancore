@@ -7,5 +7,7 @@ public enum PaymentStatus {
     /** Posting FinCore exécuté et allocation appliquée au sous-grand-livre. */
     COMPLETED,
     /** Refus métier définitif de FinCore (aucune allocation). */
-    FAILED
+    FAILED,
+    /** Contre-passé par un CREDIT_MANAGER : l'allocation a été annulée. */
+    REVERSED
 }

@@ -7,6 +7,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -21,8 +22,6 @@ import java.util.UUID;
 @Entity
 @Table(name = "collection_attempt")
 public class CollectionAttempt {
-
-    public enum Result { SUCCESS, INSUFFICIENT_FUNDS, ACCOUNT_BLOCKED, TECHNICAL_ERROR }
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -46,7 +45,7 @@ public class CollectionAttempt {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "result", nullable = false)
-    private Result result;
+    private AttemptResult result;
 
     @Column(name = "amount", precision = 19, scale = 4)
     private BigDecimal amount;
@@ -57,8 +56,14 @@ public class CollectionAttempt {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
+    @PrePersist
+    void onCreate() {
+        if (createdAt == null) {
+            createdAt = Instant.now();
+        }
+    }
+
     public UUID getId() { return id; }
-    public void setId(UUID id) { this.id = id; }
     public UUID getLoanId() { return loanId; }
     public void setLoanId(UUID loanId) { this.loanId = loanId; }
     public UUID getInstallmentId() { return installmentId; }
@@ -69,8 +74,8 @@ public class CollectionAttempt {
     public void setAttemptDate(LocalDate attemptDate) { this.attemptDate = attemptDate; }
     public String getIdempotencyKey() { return idempotencyKey; }
     public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
-    public Result getResult() { return result; }
-    public void setResult(Result result) { this.result = result; }
+    public AttemptResult getResult() { return result; }
+    public void setResult(AttemptResult result) { this.result = result; }
     public BigDecimal getAmount() { return amount; }
     public void setAmount(BigDecimal amount) { this.amount = amount; }
     public UUID getFincorePostingId() { return fincorePostingId; }

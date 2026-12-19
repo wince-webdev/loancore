@@ -106,3 +106,15 @@ points/max, et la liste ordonnée des motifs (knock-outs d'abord, puis les
   grades A→E, dégradé, contre-proposition), déterminisme CA-SCO-02.
 - `ScoringApiTest` (6) : auto-approbation à la soumission, dégradé,
   KO âge, contre-proposition CA-SCO-04, rescore, activation CA-SCO-03.
+
+## 10. Effets des phases L6-L9 sur le scoring
+
+- Les knock-outs `KO-ACTIVE-DEFAULT` / `KO-DPD` et le facteur d'historique
+  lisent les **prêts du demandeur** (jamais ceux des autres clients).
+- Un prêt `DEFAULTED`, `WRITTEN_OFF` ou rééchelonné (`restructured`) reste
+  visible dans les rapports de risque ; le scoring s'appuie sur son DPD réel.
+- Le rééchelonnement ne « blanchit » pas l'historique : le prêt reste marqué
+  `restructured` dans `/reports/portfolio`.
+- Une contre-passation restaure l'état antérieur du prêt (encours, échéances) ;
+  le prochain passage du job de risque recalcule DPD et classe, donc le scoring
+  lit toujours un état cohérent.
