@@ -534,7 +534,7 @@ pénalité, ni une relance.
   planifier sur un état non encore appliqué) ; CA-REP-02 envoie 20 paiements
   concurrents et vérifie que l'encours baisse exactement du total alloué.
 - **Dérivation du capital (RG-REP-05)** : `outstanding_principal` est recalculé
-  comme `principal - S principal_paid`, jamais décrémenté « à la main ».
+  comme `principal - Σ principal_paid`, jamais décrémenté « à la main ».
 - **DPD et classification (RG-COL-01/03)** : DPD = jours depuis la plus
   ancienne échéance non soldée (hors pénalités) ; 0 → `PERFORMING`, 1-30 ?
   `WATCH`, 31-60 → `SUBSTANDARD`, 61-90 → `DOUBTFUL`, > 90 → `LOSS` +
@@ -588,7 +588,7 @@ Permettre au client de solder un prêt avant terme (avec un devis exact) ou de
 rembourser une partie en choisissant de raccourcir la durée ou d'alléger la
 mensualité ; permettre au CREDIT_MANAGER de rééchelonner un prêt en retard.
 Le tout sans jamais fausser l'historique déjà payé ni l'invariant
-`encours = capital - S capital remboursé`.
+`encours = capital - Σ capital remboursé`.
 
 ### 2. Livré
 | Élément | Fichier | Rôle |
@@ -651,7 +651,64 @@ final = 0.
 - [x] Rééchelonnement motivé et marqué dans les rapports
 - [x] `.\mvnw.cmd verify` : **110/110, BUILD SUCCESS**
 
-> Reste : contre-passation d'un paiement (`POST /payments/{id}/reversal`,
-> matrice §6) ; puis **L9** (COULD : courus quotidiens, provisionnement
-> comptabilisé dans FinCore, jours fériés, AML crédit, ArchUnit) et **L10**
-> (MUST : Docker Compose bout en bout, CI, README, ADR, glossaire, relecture).
+> Reste : **L9** (COULD : courus quotidiens, provisionnement comptabilisé
+> dans FinCore, jours fériés, ArchUnit) et **L10** (MUST : Docker Compose
+> bout en bout, CI, README, ADR, glossaire, relecture).
+
+---
+
+## Phase L9 (partielle) — Contre-passation et AML crédit
+
+### 1. Objectif
+Compléter la matrice des droits avec la contre-passation d'un paiement et
+brancher les règles AML crédit calculables localement.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Migration V10 | `db/migration/V10__create_reversal_and_aml_tables.sql` | `payment.status REVERSED`, `payment_reversal`, `aml_alert` |
+| Contre-passation | `repayment/application/PaymentReversalService.java` | posting `LOAN_REVERSAL` compensatoire, annulation d'allocation, protocole 3 temps |
+| API paiement | `repayment/api/PaymentController.java` | `POST /payments/{id}/reversal` (CREDIT_MANAGER, motif obligatoire) |
+| AML crédit | `compliance/application/AmlMonitoringService.java` | `LOAN-AML-002` (total anticipé < 30 j), `LOAN-AML-003` (3 remboursements par des tiers) |
+| API conformité | `compliance/api/ComplianceController.java` | `GET /compliance/alerts` |
+| Tests | `PaymentReversalAndAmlApiTest` (5) | contre-passation, droits, refus, AML-002/003 |
+
+### 3. À savoir expliquer
+- **Contre-passation = écriture inverse, jamais de suppression** : le
+  sous-grand-livre est immuable, on ajoute des `REVERSAL` en `DEBIT` (somme =
+  montant payé), on remet `payé = max(0, payé − allocation)` et on re-dérive
+  l'encours. Le paiement passe `REVERSED` : il sort des rapports d'encaissement
+  sans disparaître.
+- **Idempotence** : une ligne `payment_reversal` unique par paiement + clé
+  FinCore `lc-rev-{paymentId}` ; une contre-passation `PENDING` (panne après
+  exécution) est reprise avec la même clé, sans second débit.
+- **Refus explicites** : un paiement soldant (prêt `CLOSED`) ou un
+  remboursement anticipé total ne sont pas réversibles (il faudrait réouvrir le
+  prêt) — `409` plutôt qu'une écriture fausse.
+- **AML** : alertes locales dédupliquées par `(règle, prêt)`. `LOAN-AML-001`
+  (retrait externe après décaissement) dépend des mouvements FinCore : non
+  calculable dans LoanCore, documenté.
+
+### 4. Pièges rencontrés
+1. **Rejeu d'une clé déjà contre-passée** : sans un statut explicite
+   `REVERSED`, `prepare` retombait dans la branche « PENDING » et re-postait.
+   → ajouter `REVERSED` à l'enum et le refuser dans la préparation.
+2. **Contre-passation d'un plan total** : le JSON stocké n'est pas un
+   `AllocationPlan` mais un `FullEarlyPlan` → distinguer les deux formats sur
+   des champs discriminants (`principal` + `indemnity`) avant désérialisation.
+
+### 5. Vérifier
+```powershell
+docker info
+.\mvnw.cmd verify   # 115 tests : +5 L9
+```
+
+### 6. État de sortie L9 (partielle)
+- [x] Contre-passation testée (droits, motif, restauration exacte, refus)
+- [x] Alertes AML-002 / AML-003 avec API de consultation
+- [x] `.\mvnw.cmd verify` : **115/115, BUILD SUCCESS**
+
+> Non fait (COULD) : courus d'intérêts quotidiens, provisionnement comptabilisé
+> dans FinCore (RG-RPT-07), jours fériés, `LOAN-AML-001`, ArchUnit (dépendance
+> absente du dépôt Maven local). Puis **L10** (MUST) : Docker Compose bout en
+> bout, CI, README, ADR, glossaire, relecture finale.

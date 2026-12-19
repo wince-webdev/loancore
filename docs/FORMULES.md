@@ -143,7 +143,7 @@ montant restant sur l'échéance suivante dès qu'une composante est soldée
 ```
 
 Chaque composante est plafonnée à son reste dû (`dû - payé`, jamais négatif) :
-`S allocations = montant payé` exactement, et un paiement partiel laisse
+`Σ allocations = montant payé` exactement, et un paiement partiel laisse
 l'échéance `PARTIALLY_PAID`.
 
 **Exemple (CA-REP-01)** — échéance n° 1 : capital 78 849, intérêts 10 000,
@@ -181,7 +181,7 @@ delta enregistré   = pénalité due - déjà accumulée          (si > 0)
 ## 13. PAR, balance âgée et provisions (L6 — RG-RPT-02/03/04)
 
 ```
-encours total   = S capital restant dû des prêts ACTIVE + DEFAULTED
+encours total   = Σ capital restant dû des prêts ACTIVE + DEFAULTED
 PAR30 (resp. 90) = encours des prêts dont DPD > 30 (resp. 90) / encours total
 provision classe = encours de la classe × provision_rate_<CLASSE>
 ```
@@ -204,7 +204,7 @@ Encours total = **1 800 000** · PAR30 = 800 000 / 1 800 000 = **44,4444 %**
 
 ```
 intérêts courus = capital restant × taux annuel × jours30/360 / 360
-indemnité       = min(taux anticipé du produit × capital, S intérêts restants)
+indemnité       = min(taux anticipé du produit × capital, Σ intérêts restants)
 devis total     = capital + intérêts courus + pénalités + indemnité
 ```
 
@@ -215,7 +215,7 @@ jours = (année2-année1)×360 + (mois2-mois1)×30 + (min(j2,30) - min(j1,30))
 ```
 
 - Exemple : 19/01 → 03/02 = 30 + (3 - 19) = **14 jours**.
-- La date d'ancrage est la dernière échéance = date du devis (ou le
+- La date d'ancrage est la dernière échéance ≤ date du devis (ou le
   décaissement) : les intérêts courent depuis la dernière échéance.
 - **Indemnité plafonnée** aux intérêts restants : on ne fait jamais payer
   plus que le manque à gagner réel de la banque.
@@ -227,5 +227,26 @@ soldée est réécrite `dû = payé + part recalculée` sur le capital restant :
   (les dernières sont annulées, dû ramené au payé) ;
 - `REDUCE_INSTALLMENT` : même nombre d'échéances → mensualité réduite.
 
-Dans les deux cas : `S capital dû = capital initial` et
-`S capital restant = encours` (RG-REP-05), donc solder le reste mène à 0.
+Dans les deux cas : `Σ capital dû = capital initial` et
+`Σ capital restant = encours` (RG-REP-05), donc solder le reste mène à 0.
+
+## 15. Contre-passation et seuils AML (L9)
+
+**Contre-passation** = même montant, sens inverse :
+
+```
+FinCore  : LOAN_REVERSAL - débit des comptes système, crédit du compte client
+local    : écritures REVERSAL en DEBIT (Σ = montant payé)
+           payé' = max(0, payé − allocation)   puis encours re-dérivé
+```
+
+Aucune ligne du sous-grand-livre n'est supprimée (trigger d'immuabilité) : la
+somme des écritures par composante revient simplement à zéro.
+
+**Seuils AML** (une alerte par règle et par prêt) :
+
+| Règle | Condition |
+|---|---|
+| `LOAN-AML-002` | remboursement **total anticipé** à moins de 30 jours du décaissement |
+| `LOAN-AML-003` | au moins **3 remboursements par des tiers** (acteur ≠ client) sur le prêt |
+| `LOAN-AML-001` | retrait externe > 90 % dans l'heure - dépend du grand livre FinCore, non calculé ici |

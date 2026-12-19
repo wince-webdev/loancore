@@ -1,5 +1,6 @@
 package com.wince.loancore.repayment.application;
 
+import com.wince.loancore.compliance.application.AmlMonitoringService;
 import com.wince.loancore.compliance.application.AuditWriter;
 import com.wince.loancore.contract.application.LoanCertificateService;
 import com.wince.loancore.integration.domain.CoreBankingBusinessException;
@@ -76,6 +77,7 @@ public class RepaymentService {
     private final ObjectMapper json;
     private final LoanCertificateService certificates;
     private final NotificationService notifications;
+    private final AmlMonitoringService aml;
 
     public RepaymentService(LoanRepository loans,
                             RepaymentInstallmentRepository installments,
@@ -88,7 +90,8 @@ public class RepaymentService {
                             LoanLockRegistry locks,
                             ObjectMapper json,
                             LoanCertificateService certificates,
-                            NotificationService notifications) {
+                            NotificationService notifications,
+                            AmlMonitoringService aml) {
         this.loans = loans;
         this.installments = installments;
         this.ledger = ledger;
@@ -101,6 +104,7 @@ public class RepaymentService {
         this.json = json;
         this.certificates = certificates;
         this.notifications = notifications;
+        this.aml = aml;
     }
 
     // ── Remboursement manuel (RG-REP-01) ──────────────────────────────
@@ -186,6 +190,10 @@ public class RepaymentService {
             if (existing.getStatus() == PaymentStatus.FAILED) {
                 throw new LoanCoreException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                         "Ce paiement a déjà échoué : utilisez une nouvelle clé après correction.");
+            }
+            if (existing.getStatus() == PaymentStatus.REVERSED) {
+                throw new LoanCoreException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                        "Ce paiement a été contre-passé : utilisez une nouvelle clé.");
             }
             AllocationPlan plan = decode(existing.getAllocation());
             return new Prepared(loan, existing, plan, existing.getStatus() == PaymentStatus.COMPLETED);
@@ -358,6 +366,7 @@ public class RepaymentService {
             audit.write("PAYMENT_RECEIVED", payment.getPaidBy(), "CUSTOMER", "Payment", paymentId,
                     "{\"loanId\":\"" + loan.getId() + "\",\"amount\":" + payment.getAmount().toPlainString()
                             + ",\"postingId\":\"" + posting.postingId() + "\"}");
+            aml.afterPayment(loan, payment); // RG-AML-01, même transaction
             return RepaymentResult.of(payment, plan);
         });
     }

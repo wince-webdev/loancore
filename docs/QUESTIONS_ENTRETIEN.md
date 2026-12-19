@@ -626,7 +626,39 @@ après clôture renverrait 409 au lieu de la réponse initiale.
 
 ---
 
-## 13. Mots-clés à savoir placer
+## 13. Contre-passation et AML crédit (phase L9)
+
+### Q94. « Comment contre-passes-tu un paiement sans casser le grand livre ? »
+On n'efface jamais : le sous-grand-livre est immuable. On ajoute des écritures
+`REVERSAL` en `DEBIT` (l'inverse des `CREDIT` du paiement), on remet
+`payé = max(0, payé − allocation)` sur les échéances, on re-dérive l'encours
+(`capital − Σ principal payé`) et le paiement passe `REVERSED`. Côté FinCore,
+un posting `LOAN_REVERSAL` compensatoire débite les comptes système et crédite
+le compte client, avec une clé idempotente déterministe.
+
+### Q95. « Comment garantis-tu qu'une contre-passation n'est pas rejouée ? »
+Une table `payment_reversal` avec `payment_id UNIQUE` et un statut
+`PENDING/COMPLETED/FAILED` : une `PENDING` (panne après exécution FinCore)
+est reprise avec la même clé de posting, une `COMPLETED` renvoie 409. La clé
+`lc-rev-{paymentId}` garantit qu'un rejeu ne débite jamais deux fois.
+
+### Q96. « Que refuses-tu de contre-passer, et pourquoi ? »
+Un paiement qui a soldé le prêt (`CLOSED`) ou un remboursement anticipé total :
+il faudrait rouvrir le prêt et reconstituer l'échéancier annulé, ce qui est une
+opération comptable à part. On renvoie un `409` explicite plutôt qu'un état
+faux. Le statut `REVERSED` est aussi refusé au rejeu de la clé de paiement
+d'origine.
+
+### Q97. « Quelles règles AML as-tu implémentées ? »
+`LOAN-AML-002` (remboursement total anticipé à moins de 30 jours du
+décaissement) et `LOAN-AML-003` (au moins 3 remboursements par des tiers,
+acteur différent du client), avec une alerte unique par règle et par prêt.
+`LOAN-AML-001` (retrait externe > 90 % dans l'heure) dépend des mouvements du
+grand livre FinCore hors LoanCore : documenté comme non calculable localement.
+
+---
+
+## 14. Mots-clés à savoir placer
 
 `ACID`, `idempotence`, `partie double`, `verrou pessimiste`,
 `SELECT … FOR UPDATE`, `deadlock`, `isolation`, `JWT HS256`,
@@ -641,4 +673,5 @@ après clôture renverrait 409 au lieu de la réponse initiale.
 `sous-grand-livre dérivé`, `certificat de solde`, `30/360`,
 `intérêts courus`, `indemnité de remboursement anticipé`,
 `réduction de durée`, `réduction d'échéance`, `rééchelonnement`,
-`restructuration`.`
+`restructuration`, `contre-passation`, `écriture compensatoire`,
+`AML`, `alerte`, `déduplication`.`

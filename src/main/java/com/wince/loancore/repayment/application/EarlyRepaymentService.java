@@ -1,5 +1,6 @@
 package com.wince.loancore.repayment.application;
 
+import com.wince.loancore.compliance.application.AmlMonitoringService;
 import com.wince.loancore.compliance.application.AuditWriter;
 import com.wince.loancore.contract.application.LoanCertificateService;
 import com.wince.loancore.integration.domain.CoreBankingBusinessException;
@@ -70,6 +71,7 @@ public class EarlyRepaymentService {
     private final ProductRepository products;
     private final CoreBankingGateway coreBanking;
     private final AuditWriter audit;
+    private final AmlMonitoringService aml;
     private final NotificationService notifications;
     private final LoanCertificateService certificates;
     private final EarlyRepaymentRepository earlyRepayments;
@@ -84,7 +86,8 @@ public class EarlyRepaymentService {
     public EarlyRepaymentService(LoanRepository loans, RepaymentInstallmentRepository installments,
                                  LoanLedgerEntryRepository ledger, PaymentRepository payments,
                                  ProductRepository products, CoreBankingGateway coreBanking,
-                                 AuditWriter audit, NotificationService notifications,
+                                 AuditWriter audit, AmlMonitoringService aml,
+                                 NotificationService notifications,
                                  LoanCertificateService certificates,
                                  EarlyRepaymentRepository earlyRepayments,
                                  LoanRescheduleRepository reschedules, LoanService loanService,
@@ -98,6 +101,7 @@ public class EarlyRepaymentService {
         this.products = products;
         this.coreBanking = coreBanking;
         this.audit = audit;
+        this.aml = aml;
         this.notifications = notifications;
         this.certificates = certificates;
         this.earlyRepayments = earlyRepayments;
@@ -395,6 +399,7 @@ public class EarlyRepaymentService {
             audit.write("EARLY_REPAYMENT_COMPLETED", payment.getPaidBy(), "CUSTOMER",
                     "Payment", paymentId,
                     "{\"loanId\":\"" + loan.getId() + "\",\"total\":" + plan.total().toPlainString() + "}");
+            aml.afterFullEarlyRepayment(loan, payment); // RG-AML-002
             return new EarlyRepaymentResult(paymentId, "FULL", plan.total(), plan.total(),
                     "COMPLETED");
         });
