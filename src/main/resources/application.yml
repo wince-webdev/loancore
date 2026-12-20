@@ -2,6 +2,10 @@
 # LoanCore — configuration commune à tous les profils.
 # Miroir de FinCore : même socle (Flyway, JPA validate, RFC 9457, JWT).
 # =====================================================================
+# Port de l'API : 8081 (FinCore occupe 8080). Surchargable dans Docker.
+server:
+  port: ${SERVER_PORT:8081}
+
 spring:
   application:
     name: LoanCore

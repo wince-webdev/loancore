@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master, wince_dev ]
+  pull_request:
+
+jobs:
+  build:
+    name: Build & tests (Maven, Testcontainers)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      # Les runners GitHub fournissent Docker : Testcontainers démarre un
+      # PostgreSQL 17 réel, comme en local.
+      # mvnw est versionné sans bit exécutable : on le pose avant l'appel.
+      - name: mvnw verify (122 tests)
+        run: chmod +x mvnw && ./mvnw -B -ntp verify
+
+      - name: Rapport de tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+          retention-days: 7
+
+  docker:
+    name: Image Docker & compose
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Valider le compose
+        env:
+          # Variable obligatoire du compose : valeur bidon pour la validation.
+          FINCORE_JWT_SECRET: ci-only-secret-0123456789abcdef0123456789abcdef
+        run: docker compose config --quiet
+
+      - name: Construire l'image LoanCore
+        run: docker build -t loancore:ci .

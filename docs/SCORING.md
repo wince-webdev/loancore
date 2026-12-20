@@ -118,3 +118,5 @@ points/max, et la liste ordonnée des motifs (knock-outs d'abord, puis les
 - Une contre-passation restaure l'état antérieur du prêt (encours, échéances) ;
   le prochain passage du job de risque recalcule DPD et classe, donc le scoring
   lit toujours un état cohérent.
+- Le job de risque quotidien (DPD, classification, courus) est rejouable : le
+  scoring ne lit jamais une valeur produite deux fois pour la même journée.

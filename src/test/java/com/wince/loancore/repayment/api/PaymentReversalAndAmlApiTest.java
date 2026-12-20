@@ -2,6 +2,7 @@ package com.wince.loancore.repayment.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -267,6 +268,28 @@ class PaymentReversalAndAmlApiTest {
         mockMvc.perform(get("/api/v1/compliance/alerts")
                         .header(HttpHeaders.AUTHORIZATION, bearer(UUID.randomUUID(), "CUSTOMER")))
                 .andExpect(status().isForbidden());
+
+        // Traitement : AUDITOR en lecture seule (403), CREDIT_MANAGER peut clore.
+        UUID alertId = amlAlerts.findAll().stream()
+                .filter(a -> a.getRuleCode().equals("LOAN-AML-002"))
+                .findFirst().orElseThrow().getId();
+        mockMvc.perform(patch("/api/v1/compliance/alerts/" + alertId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(UUID.randomUUID(), "AUDITOR"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"REVIEWED\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch("/api/v1/compliance/alerts/" + alertId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(UUID.randomUUID(), "CREDIT_MANAGER"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"REVIEWED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REVIEWED"));
+        // Statut hors vocabulaire → 400.
+        mockMvc.perform(patch("/api/v1/compliance/alerts/" + alertId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(UUID.randomUUID(), "CREDIT_MANAGER"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"OPEN\"}"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
