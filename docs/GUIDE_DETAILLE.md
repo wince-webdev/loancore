@@ -745,7 +745,7 @@ décisions d'architecture traçables.
 ### 2. Livré
 | Élément | Fichier | Rôle |
 |---|---|---|
-| Image | `Dockerfile` | multi-étapes JDK 25 → JRE 25, utilisateur non-root, healthcheck actuator |
+| Image | `Dockerfile` | multi-étapes Maven+JDK 25 → JRE 25, utilisateur non-root, healthcheck actuator |
 | Orchestration | `docker-compose.yml` | FinCore + LoanCore + leurs deux bases, réseau commun, volumes |
 | Environnement | `.env.example` | modèle documenté (secrets partagés, ports, URLs) |
 | CI | `.github/workflows/ci.yml` | `mvnw verify` (Testcontainers) + validation compose + build de l'image |
@@ -772,6 +772,12 @@ décisions d'architecture traçables.
    ligne, puis `package -o`.
 3. **`curl` absent de l'image JRE** : le healthcheck serait toujours en échec.
    → installation de `curl` dans la couche d'exécution.
+4. **`mvnw` dans l'image Docker** : `distributionType=only-script` exige
+   `curl`/`wget`/`unzip` pour télécharger Maven, absents de `eclipse-temurin:25-jdk`.
+   En local une couche Docker en cache masquait l'échec ; en CI (toujours froid)
+   le job « Image Docker & compose » échouait en ~30 s. → stage de build basé sur
+   l'image officielle `maven:3.9-eclipse-temurin-25` (`mvn` préinstallé), vérifié
+   par `docker build --no-cache`.
 
 ### 5. Vérifier
 ```powershell
