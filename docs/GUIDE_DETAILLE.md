@@ -710,5 +710,65 @@ docker info
 
 > Non fait (COULD) : courus d'intérêts quotidiens, provisionnement comptabilisé
 > dans FinCore (RG-RPT-07), jours fériés, `LOAN-AML-001`, ArchUnit (dépendance
-> absente du dépôt Maven local). Puis **L10** (MUST) : Docker Compose bout en
-> bout, CI, README, ADR, glossaire, relecture finale.
+> absente du dépôt Maven local).
+
+---
+
+## Phase L10 — Livraison (Docker, CI, documentation)
+
+### 1. Objectif
+Rendre le projet livrable depuis un clone propre : `docker compose up --build`
+fonctionnel, intégration continue, documentation de reprise en main et
+décisions d'architecture traçables.
+
+### 2. Livré
+| Élément | Fichier | Rôle |
+|---|---|---|
+| Image | `Dockerfile` | multi-étapes JDK 25 → JRE 25, utilisateur non-root, healthcheck actuator |
+| Orchestration | `docker-compose.yml` | FinCore + LoanCore + leurs deux bases, réseau commun, volumes |
+| Environnement | `.env.example` | modèle documenté (secrets partagés, ports, URLs) |
+| CI | `.github/workflows/ci.yml` | `mvnw verify` (Testcontainers) + validation compose + build de l'image |
+| Guide d'entrée | `README.md` | stack, architecture, démarrage, API, scénario de démo, état des phases |
+| ADR | `docs/adr/ADR-001 … 006` + index | architecture modulaire, 3 temps FinCore, idempotence/outbox, sous-grand-livre immuable, batchs idempotents, concurrence |
+| Glossaire | `docs/GLOSSAIRE.md` | termes métier crédit et techniques |
+
+### 3. À savoir expliquer
+- **Deux bases, deux services, un réseau** : chaque service possède ses données
+  (un schéma, un propriétaire) ; la communication passe par l'API interne FinCore
+  avec un jeton `SERVICE`.
+- **Un seul secret JWT** partagé : LoanCore ne fait que valider les jetons émis
+  par FinCore (resource server), il n'en émet jamais.
+- **`server.port: 8081`** : FinCore occupe 8080 ; le compose mappe 8081.
+- **CI réaliste** : les runners GitHub ont Docker, donc Testcontainers y teste
+  un vrai PostgreSQL 17, exactement comme en local.
+
+### 4. Pièges rencontrés
+1. **`docker compose config` échoue sans `.env`** : la variable
+   `FINCORE_JWT_SECRET` est déclarée obligatoire (`:?`). → fournir une valeur
+   bidon dans la CI pour la seule validation du fichier.
+2. **Dockerfile en mode hors ligne avant d'avoir les dépendances** :
+   `dependency:go-offline -o` dans une image vierge échoue. → télécharger en
+   ligne, puis `package -o`.
+3. **`curl` absent de l'image JRE** : le healthcheck serait toujours en échec.
+   → installation de `curl` dans la couche d'exécution.
+
+### 5. Vérifier
+```powershell
+docker compose config --quiet        # avec FINCORE_JWT_SECRET défini
+.\mvnw.cmd verify                   # 115 tests + seuil de couverture
+docker build -t loancore:local .     # image de ce projet
+docker compose up --build           # FinCore :8080, LoanCore :8081
+```
+Test de fumée réellement exécuté : image LoanCore démarrée contre le
+PostgreSQL du compose → `GET /actuator/health` = `UP`, migrations V1→V10
+appliquées, `Server started on 8081`. Le `compose up --build` complet dépend
+aussi de l'image FinCore (autre dépôt) dont le Dockerfile doit être mis au même
+niveau (`dependency:go-offline` en ligne, `curl` installé).
+
+### 6. État de sortie L10
+- [x] Image Docker non-root, healthcheck actuator, compose complet
+- [x] CI (tests + compose + build image)
+- [x] README, ADR, glossaire, guide, formules, scoring, questions d'entretien
+- [x] Couverture JaCoCo : **85 % global**, **86 % sur domain+application**
+      (seuil 80 % vérifié automatiquement au `verify`)
+- [x] `.\mvnw.cmd verify` : **115/115, BUILD SUCCESS**
