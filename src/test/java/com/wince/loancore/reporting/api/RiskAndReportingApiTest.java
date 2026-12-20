@@ -99,6 +99,9 @@ class RiskAndReportingApiTest {
     @Autowired
     private ReportingService reporting;
 
+    @Autowired
+    private com.wince.loancore.reporting.infrastructure.InterestAccrualRepository accruals;
+
     @Value("${loancore.security.jwt-secret}")
     private String secret;
 
@@ -229,13 +232,21 @@ class RiskAndReportingApiTest {
 
         risk.runDailyRisk(due.plusDays(10));
         BigDecimal penalty = penalty(loan.getId());
-        long accruals = penaltyAccruals(loan.getId());
+        long penaltyEntries = penaltyAccruals(loan.getId());
+
+        // Couru du jour : encours × 12 % / 360 = 333 XOF, une seule ligne.
+        assertThat(accruals.existsByLoanIdAndAccrualDate(loan.getId(), due.plusDays(10))).isTrue();
+        var accrualsBefore = accruals.findByLoanIdOrderByAccrualDateAsc(loan.getId());
+        assertThat(accrualsBefore).hasSize(1);
+        assertThat(accrualsBefore.get(0).getAmount()).isEqualByComparingTo("333");
 
         var replay = risk.runDailyRisk(due.plusDays(10)); // CA-COL-02
 
         assertThat(replay.executed()).isFalse();
         assertThat(penalty(loan.getId())).isEqualByComparingTo(penalty);
-        assertThat(penaltyAccruals(loan.getId())).isEqualTo(accruals);
+        assertThat(penaltyAccruals(loan.getId())).isEqualTo(penaltyEntries);
+        assertThat(accruals.findByLoanIdOrderByAccrualDateAsc(loan.getId()))
+                .hasSameSizeAs(accrualsBefore);
     }
 
     // ── F-L7 : prélèvement automatique ──────────────────────────────

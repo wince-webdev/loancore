@@ -12,7 +12,9 @@ import com.wince.loancore.loan.infrastructure.LoanRepository;
 import com.wince.loancore.loan.infrastructure.RepaymentInstallmentRepository;
 import com.wince.loancore.product.domain.Product;
 import com.wince.loancore.product.infrastructure.ProductRepository;
+import com.wince.loancore.reporting.domain.InterestAccrual;
 import com.wince.loancore.reporting.domain.RiskClass;
+import com.wince.loancore.reporting.infrastructure.InterestAccrualRepository;
 import com.wince.loancore.shared.domain.Currency;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -43,6 +45,7 @@ public class RiskService {
     private final RepaymentInstallmentRepository installments;
     private final LoanLedgerEntryRepository ledger;
     private final ProductRepository products;
+    private final InterestAccrualRepository accruals;
     private final AuditWriter audit;
     private final JobRunService jobRun;
     private final Clock clock;
@@ -50,12 +53,14 @@ public class RiskService {
 
     public RiskService(LoanRepository loans, RepaymentInstallmentRepository installments,
                        LoanLedgerEntryRepository ledger, ProductRepository products,
-                       AuditWriter audit, JobRunService jobRun, Clock clock,
+                       InterestAccrualRepository accruals, AuditWriter audit,
+                       JobRunService jobRun, Clock clock,
                        PlatformTransactionManager transactionManager) {
         this.loans = loans;
         this.installments = installments;
         this.ledger = ledger;
         this.products = products;
+        this.accruals = accruals;
         this.audit = audit;
         this.jobRun = jobRun;
         this.clock = clock;
@@ -64,19 +69,20 @@ public class RiskService {
 
     /** Résultat d'une exécution (pour les tests et l'API admin). */
     public record RiskRunResult(LocalDate businessDate, int loansProcessed,
-                                int penaltiesAccrued, boolean executed) {
+                                int penaltiesAccrued, int interestAccrued, boolean executed) {
     }
 
     /** Exécute (ou rejoue si FAILED) le traitement du jour métier donné. */
     public RiskRunResult runDailyRisk(LocalDate businessDate) {
         Optional<JobRun> run = jobRun.begin(JOB, businessDate);
         if (run.isEmpty()) {
-            return new RiskRunResult(businessDate, 0, 0, false);
+            return new RiskRunResult(businessDate, 0, 0, 0, false);
         }
         try {
             RiskRunResult result = tx.execute(status -> process(businessDate));
             jobRun.succeed(run.get(), "{\"loans\":" + result.loansProcessed()
-                    + ",\"penalties\":" + result.penaltiesAccrued() + "}");
+                    + ",\"penalties\":" + result.penaltiesAccrued()
+                    + ",\"interestAccrued\":" + result.interestAccrued() + "}");
             return result;
         } catch (RuntimeException ex) {
             jobRun.fail(run.get());
@@ -86,12 +92,15 @@ public class RiskService {
 
     @Scheduled(cron = "0 0 6 * * *", zone = "Africa/Porto-Novo")
     public void scheduledDailyRisk() {
-        runDailyRisk(LocalDate.now(clock));
+        // Jour métier = dernier jour ouvré (week-ends et fêtes du Bénin, L9).
+        runDailyRisk(com.wince.loancore.shared.domain.BusinessCalendar
+                .previousOrSameBusinessDay(LocalDate.now(clock)));
     }
 
     private RiskRunResult process(LocalDate businessDate) {
         int processed = 0;
         int penalties = 0;
+        int interestAccrued = 0;
         for (Loan loan : loans.findByStatusIn(List.of(LoanStatus.ACTIVE, LoanStatus.DEFAULTED))) {
             List<RepaymentInstallment> schedule =
                     installments.findByLoanIdOrderByNumberAsc(loan.getId());
@@ -120,6 +129,7 @@ public class RiskService {
                     penalties += accruePenalty(loan, inst, product, businessDate);
                 }
             }
+            interestAccrued += accrueInterest(loan, businessDate);
             loans.save(loan);
             if (changed) {
                 audit.write("RISK_CLASSIFIED", null, "SYSTEM", "Loan", loan.getId(),
@@ -127,7 +137,31 @@ public class RiskService {
             }
             processed++;
         }
-        return new RiskRunResult(businessDate, processed, penalties, true);
+        return new RiskRunResult(businessDate, processed, penalties, interestAccrued, true);
+    }
+
+    /**
+     * Couru du jour : {@code encours × taux annuel / 360}, une ligne unique par
+     * (prêt, date). Indicateur de pilotage, non comptabilisé dans FinCore.
+     */
+    private int accrueInterest(Loan loan, LocalDate date) {
+        if (loan.getOutstandingPrincipal().signum() <= 0
+                || accruals.existsByLoanIdAndAccrualDate(loan.getId(), date)) {
+            return 0;
+        }
+        Currency currency = Currency.valueOf(loan.getCurrency());
+        BigDecimal daily = loan.getOutstandingPrincipal()
+                .multiply(loan.getAnnualNominalRate())
+                .divide(BigDecimal.valueOf(360), currency.scale(), RoundingMode.HALF_UP);
+        if (daily.signum() <= 0) {
+            return 0;
+        }
+        InterestAccrual accrual = new InterestAccrual();
+        accrual.setLoanId(loan.getId());
+        accrual.setAccrualDate(date);
+        accrual.setAmount(daily);
+        accruals.save(accrual);
+        return 1;
     }
 
     /**

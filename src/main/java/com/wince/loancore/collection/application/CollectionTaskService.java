@@ -103,7 +103,8 @@ public class CollectionTaskService {
 
     @Scheduled(cron = "0 20 6 * * *", zone = "Africa/Porto-Novo")
     public void scheduledDailyTasks() {
-        runDailyTasks(LocalDate.now(clock));
+        runDailyTasks(com.wince.loancore.shared.domain.BusinessCalendar
+                .previousOrSameBusinessDay(LocalDate.now(clock)));
     }
 
     private TaskRunResult process(LocalDate date) {

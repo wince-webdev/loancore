@@ -250,3 +250,19 @@ somme des écritures par composante revient simplement à zéro.
 | `LOAN-AML-002` | remboursement **total anticipé** à moins de 30 jours du décaissement |
 | `LOAN-AML-003` | au moins **3 remboursements par des tiers** (acteur ≠ client) sur le prêt |
 | `LOAN-AML-001` | retrait externe > 90 % dans l'heure - dépend du grand livre FinCore, non calculé ici |
+
+## 16. Courus quotidiens et calendrier bancaire (L9)
+
+```
+couru du jour      = encours × taux annuel / 360      (une ligne par prêt et par date)
+créance d'intérêts = max(0, Σ courus − Σ intérêts encaissés)
+```
+
+- Le couru est arrondi à l'échelle de la devise (`HALF_UP`), stocké dans
+  `interest_accrual` avec `UNIQUE (loan_id, accrual_date)` : rejouer la journée
+  ne double rien.
+- **Jour métier** = dernier jour ouvré : week-ends exclus, fêtes fixes
+  béninoises (1/1, 10/1, 1/5, 1/8, 15/8, 1/11, 25/12) et fêtes mobiles issues
+  de Pâques (lundi de Pâques +1, Ascension +39, Pentecôte +50). Les fêtes
+  lunaires ne sont pas calculées.
+- Les dates d'échéance du contrat ne sont **pas** décalées par le calendrier.
