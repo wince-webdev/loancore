@@ -80,12 +80,15 @@ Swagger (profil dev) : http://localhost:8081/swagger-ui.html
 
 ```powershell
 docker info          # Testcontainers exige le daemon Docker
-.\mvnw.cmd verify    # 115 tests + seuil de couverture
+.\mvnw.cmd verify    # 122 tests + seuil de couverture
 ```
 
 Couverture (JaCoCo) : **85 %** des lignes au global, **86 %** sur
 `domain` + `application` — le seuil de 80 % du cahier est vérifié par le build
 (rapport HTML dans `target/site/jacoco/index.html`).
+
+Architecture vérifiée par ArchUnit (`ArchitectureTest`), calendrier bancaire
+(Bénin, jours fériés) et courus d'intérêts quotidiens couverts en L9.
 
 Les tests démarrent un **vrai** PostgreSQL (Testcontainers) et un faux FinCore
 pilotable (succès, 409 métier, timeout après exécution, panne) : ils vérifient

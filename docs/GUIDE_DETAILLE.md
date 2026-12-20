@@ -657,21 +657,26 @@ final = 0.
 
 ---
 
-## Phase L9 (partielle) — Contre-passation et AML crédit
+## Phase L9 (partielle) — Contre-passation, AML, architecture, calendrier, courus
 
 ### 1. Objectif
-Compléter la matrice des droits avec la contre-passation d'un paiement et
-brancher les règles AML crédit calculables localement.
+Compléter la matrice des droits (contre-passation), brancher les règles AML
+crédit calculables localement, verrouiller l'architecture par des tests et
+ajouter les éléments de pilotage restants (calendrier bancaire, courus).
 
 ### 2. Livré
 | Élément | Fichier | Rôle |
 |---|---|---|
 | Migration V10 | `db/migration/V10__create_reversal_and_aml_tables.sql` | `payment.status REVERSED`, `payment_reversal`, `aml_alert` |
+| Migration V11 | `db/migration/V11__create_interest_accrual.sql` | courus d'intérêts, `UNIQUE (prêt, date)` |
 | Contre-passation | `repayment/application/PaymentReversalService.java` | posting `LOAN_REVERSAL` compensatoire, annulation d'allocation, protocole 3 temps |
 | API paiement | `repayment/api/PaymentController.java` | `POST /payments/{id}/reversal` (CREDIT_MANAGER, motif obligatoire) |
 | AML crédit | `compliance/application/AmlMonitoringService.java` | `LOAN-AML-002` (total anticipé < 30 j), `LOAN-AML-003` (3 remboursements par des tiers) |
-| API conformité | `compliance/api/ComplianceController.java` | `GET /compliance/alerts` |
-| Tests | `PaymentReversalAndAmlApiTest` (5) | contre-passation, droits, refus, AML-002/003 |
+| API conformité | `compliance/api/ComplianceController.java` | `GET /compliance/alerts`, `PATCH /alerts/{id}` (REVIEWED/DISMISSED) |
+| Architecture | `ArchitectureTest` + ArchUnit 1.5.1 | domaine indépendant, entités dans `domain`, pas de `java.util.Date` |
+| Calendrier | `shared/domain/BusinessCalendar.java` | week-ends + fêtes fixes et mobiles (Pâques) ; jour métier des crons |
+| Courus | `RiskService#accrueInterest` | `encours × taux / 360` par jour, rejouable ; indicateur dans `/reports/portfolio` |
+| Tests | `PaymentReversalAndAmlApiTest` (5), `ArchitectureTest` (3), `BusinessCalendarTest` (4) | réversibilité, AML, structure, calendrier |
 
 ### 3. À savoir expliquer
 - **Contre-passation = écriture inverse, jamais de suppression** : le
@@ -685,9 +690,19 @@ brancher les règles AML crédit calculables localement.
 - **Refus explicites** : un paiement soldant (prêt `CLOSED`) ou un
   remboursement anticipé total ne sont pas réversibles (il faudrait réouvrir le
   prêt) — `409` plutôt qu'une écriture fausse.
-- **AML** : alertes locales dédupliquées par `(règle, prêt)`. `LOAN-AML-001`
+- **AML** : alertes locales dédupliquées par `(règle, prêt)` ; l'AUDITOR les
+  lit mais ne les traite pas (lecture seule, matrice §6). `LOAN-AML-001`
   (retrait externe après décaissement) dépend des mouvements FinCore : non
   calculable dans LoanCore, documenté.
+- **ArchUnit** : les règles s'exécutent en test et échouent si un import
+  interdit apparaît (Spring ou infrastructure dans le domaine). Elles
+  documentent ADR-001 de façon exécutable.
+- **Calendrier bancaire** : le jour métier d'un batch est le dernier jour
+  ouvré ; l'idempotence `job_run` évite le doublon. Les échéances du contrat
+  ne sont jamais décalées.
+- **Courus** : `encours × taux annuel / 360` par jour métier, une ligne par
+  prêt et par date ; l'indicateur des rapports est `Σ courus − Σ intérêts
+  encaissés` (jamais négatif).
 
 ### 4. Pièges rencontrés
 1. **Rejeu d'une clé déjà contre-passée** : sans un statut explicite
@@ -696,21 +711,27 @@ brancher les règles AML crédit calculables localement.
 2. **Contre-passation d'un plan total** : le JSON stocké n'est pas un
    `AllocationPlan` mais un `FullEarlyPlan` → distinguer les deux formats sur
    des champs discriminants (`principal` + `indemnity`) avant désérialisation.
+3. **ArchUnit analysait aussi les tests** (127 violations sans rapport) :
+   → `ImportOption.DoNotIncludeTests`. Et une liste blanche d'imports aurait
+   interdit Jackson au domaine du scoring (la grille est du JSON) : préférer une
+   règle « interdiction de Spring / infrastructure / api ».
 
 ### 5. Vérifier
 ```powershell
 docker info
-.\mvnw.cmd verify   # 115 tests : +5 L9
+.\mvnw.cmd verify   # 122 tests : +5 contre-passation/AML, +3 ArchUnit, +4 calendrier
 ```
 
 ### 6. État de sortie L9 (partielle)
 - [x] Contre-passation testée (droits, motif, restauration exacte, refus)
-- [x] Alertes AML-002 / AML-003 avec API de consultation
-- [x] `.\mvnw.cmd verify` : **115/115, BUILD SUCCESS**
+- [x] Alertes AML-002 / AML-003 avec consultation et traitement
+- [x] Règles d'architecture exécutables (ArchUnit)
+- [x] Calendrier bancaire (week-ends + fêtes) et courus d'intérêts quotidiens
+- [x] `.\mvnw.cmd verify` : **122/122, BUILD SUCCESS**
 
-> Non fait (COULD) : courus d'intérêts quotidiens, provisionnement comptabilisé
-> dans FinCore (RG-RPT-07), jours fériés, `LOAN-AML-001`, ArchUnit (dépendance
-> absente du dépôt Maven local).
+> Non fait (COULD) : provisionnement **comptabilisé** dans FinCore (RG-RPT-07 :
+> les comptes système de provisions n'existent pas dans l'API interne FinCore)
+> et `LOAN-AML-001` (mouvements du grand livre FinCore hors LoanCore).
 
 ---
 
@@ -755,7 +776,7 @@ décisions d'architecture traçables.
 ### 5. Vérifier
 ```powershell
 docker compose config --quiet        # avec FINCORE_JWT_SECRET défini
-.\mvnw.cmd verify                   # 115 tests + seuil de couverture
+.\mvnw.cmd verify                   # 122 tests + seuil de couverture
 docker build -t loancore:local .     # image de ce projet
 docker compose up --build           # FinCore :8080, LoanCore :8081
 ```
@@ -771,4 +792,4 @@ niveau (`dependency:go-offline` en ligne, `curl` installé).
 - [x] README, ADR, glossaire, guide, formules, scoring, questions d'entretien
 - [x] Couverture JaCoCo : **85 % global**, **86 % sur domain+application**
       (seuil 80 % vérifié automatiquement au `verify`)
-- [x] `.\mvnw.cmd verify` : **115/115, BUILD SUCCESS**
+- [x] `.\mvnw.cmd verify` : **122/122, BUILD SUCCESS**

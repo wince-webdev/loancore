@@ -119,8 +119,9 @@ public class CollectionService {
 
     @Scheduled(cron = "0 0 6 * * *", zone = "Africa/Porto-Novo")
     public void scheduledDailyCollection() {
-        // La collecte est planifiée juste après les retards, même journée.
-        runDailyCollection(LocalDate.now(clock));
+        // Jour métier = dernier jour ouvré (L9), idempotent par job_run.
+        runDailyCollection(com.wince.loancore.shared.domain.BusinessCalendar
+                .previousOrSameBusinessDay(LocalDate.now(clock)));
     }
 
     private void attempt(Loan loan, RepaymentInstallment inst, int attemptNumber,

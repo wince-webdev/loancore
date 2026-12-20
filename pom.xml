@@ -165,6 +165,14 @@
 			<scope>test</scope>
 		</dependency>
 
+		<!-- ArchUnit : règles d'architecture vérifiées par les tests (L9) -->
+		<dependency>
+			<groupId>com.tngtech.archunit</groupId>
+			<artifactId>archunit-junit5</artifactId>
+			<version>1.5.1</version>
+			<scope>test</scope>
+		</dependency>
+
 		<!-- PDF (contrat, échéancier) — utilisé à partir de la phase L5 -->
 		<dependency>
 			<groupId>com.github.librepdf</groupId>

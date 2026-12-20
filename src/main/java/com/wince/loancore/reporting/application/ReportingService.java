@@ -14,8 +14,10 @@ import com.wince.loancore.product.domain.Product;
 import com.wince.loancore.product.infrastructure.ProductRepository;
 import com.wince.loancore.repayment.domain.PaymentStatus;
 import com.wince.loancore.repayment.infrastructure.PaymentRepository;
+import com.wince.loancore.reporting.domain.InterestAccrual;
 import com.wince.loancore.reporting.domain.RiskClass;
 import com.wince.loancore.reporting.domain.RiskSnapshot;
+import com.wince.loancore.reporting.infrastructure.InterestAccrualRepository;
 import com.wince.loancore.reporting.infrastructure.RiskSnapshotRepository;
 import com.wince.loancore.shared.infrastructure.ClockConfig;
 import java.math.BigDecimal;
@@ -59,6 +61,7 @@ public class ReportingService {
     private final ProductRepository products;
     private final SystemParamRepository systemParams;
     private final RiskSnapshotRepository snapshots;
+    private final InterestAccrualRepository accruals;
     private final JobRunService jobRun;
     private final ObjectMapper json;
     private final Clock clock;
@@ -66,8 +69,8 @@ public class ReportingService {
     public ReportingService(LoanRepository loans, RepaymentInstallmentRepository installments,
                             LoanLedgerEntryRepository ledger, PaymentRepository payments,
                             ProductRepository products, SystemParamRepository systemParams,
-                            RiskSnapshotRepository snapshots, JobRunService jobRun,
-                            ObjectMapper json, Clock clock) {
+                            RiskSnapshotRepository snapshots, InterestAccrualRepository accruals,
+                            JobRunService jobRun, ObjectMapper json, Clock clock) {
         this.loans = loans;
         this.installments = installments;
         this.ledger = ledger;
@@ -75,6 +78,7 @@ public class ReportingService {
         this.products = products;
         this.systemParams = systemParams;
         this.snapshots = snapshots;
+        this.accruals = accruals;
         this.jobRun = jobRun;
         this.json = json;
         this.clock = clock;
@@ -94,7 +98,8 @@ public class ReportingService {
             BigDecimal monthPenaltyCollected,
             Map<String, BigDecimal> outstandingByProduct,
             Map<String, BigDecimal> outstandingByRiskClass,
-            long restructuredLoans) {
+            long restructuredLoans,
+            BigDecimal accruedInterestReceivable) {
     }
 
     public record AgingBucket(String bucket, BigDecimal outstanding) {
@@ -148,7 +153,8 @@ public class ReportingService {
                 groupSum(outstandingLoans, l -> productCodes.getOrDefault(l.getProductId(), "UNKNOWN"),
                         Loan::getOutstandingPrincipal),
                 groupSum(outstandingLoans, Loan::getRiskClass, Loan::getOutstandingPrincipal),
-                outstandingLoans.stream().filter(Loan::isRestructured).count());
+                outstandingLoans.stream().filter(Loan::isRestructured).count(),
+                accruedInterestReceivable());
     }
 
     @Transactional(readOnly = true)
@@ -243,7 +249,8 @@ public class ReportingService {
 
     @Scheduled(cron = "30 0 6 * * *", zone = "Africa/Porto-Novo")
     public void scheduledDailySnapshot() {
-        runDailySnapshot(LocalDate.now(clock));
+        runDailySnapshot(com.wince.loancore.shared.domain.BusinessCalendar
+                .previousOrSameBusinessDay(LocalDate.now(clock)));
     }
 
     /** Un seul instantané par date (UNIQUE) ; rejouer rend l'existant. */
@@ -270,6 +277,21 @@ public class ReportingService {
     @Transactional(readOnly = true)
     public List<RiskSnapshot> snapshots() {
         return snapshots.findAllByOrderBySnapshotDateAsc();
+    }
+
+    /**
+     * Créances d'intérêts : total couru (L9) moins total encaissé, jamais
+     * négatif. Indicateur de pilotage, pas une écriture comptable FinCore.
+     */
+    private BigDecimal accruedInterestReceivable() {
+        BigDecimal accrued = accruals.findAll().stream().map(InterestAccrual::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal collected = ledger.findAll().stream()
+                .filter(e -> e.getEntryType() == LoanLedgerEntry.EntryType.INTEREST_PAYMENT)
+                .map(LoanLedgerEntry::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal receivable = accrued.subtract(collected);
+        return receivable.signum() > 0 ? receivable : BigDecimal.ZERO;
     }
 
     // ── Outils ───────────────────────────────────────────────────────

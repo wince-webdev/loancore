@@ -23,7 +23,7 @@ jobs:
       # Les runners GitHub fournissent Docker : Testcontainers démarre un
       # PostgreSQL 17 réel, comme en local.
       # mvnw est versionné sans bit exécutable : on le pose avant l'appel.
-      - name: mvnw verify (115 tests)
+      - name: mvnw verify (122 tests)
         run: chmod +x mvnw && ./mvnw -B -ntp verify
 
       - name: Rapport de tests

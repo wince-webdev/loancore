@@ -658,7 +658,29 @@ grand livre FinCore hors LoanCore : documenté comme non calculable localement.
 
 ---
 
-## 14. Mots-clés à savoir placer
+## 14. Architecture, calendrier et courus (fin L9)
+
+### Q98. « À quoi sert ArchUnit dans ce projet ? »
+À rendre la structure vérifiable : les tests échouent si le domaine importe
+Spring ou l'infrastructure, si une entité JPA sort des paquets `domain`, ou si
+`java.util.Date` apparaît. C'est ADR-001 rendu exécutable, pas seulement
+documenté.
+
+### Q99. « Comment définis-tu le jour métier d'un batch ? »
+Le dernier jour ouvré : week-ends et fêtes béninoises (fixes + mobiles issues de
+Pâques) exclus. Un batch lancé samedi travaille sur vendredi ; l'idempotence
+`job_run` empêche de rejouer la journée. Les échéances contractuelles ne sont
+pas décalées.
+
+### Q100. « Pourquoi des courus d'intérêts quotidiens ? »
+Pour suivre la créance d'intérêts entre deux échéances :
+`encours × taux / 360` par jour, stocké une seule fois par (prêt, date). Le
+rapport expose `max(0, Σ courus − Σ intérêts encaissés)`. Le provisionnement
+comptabilisé dans FinCore reste hors périmètre (comptes système absents).
+
+---
+
+## 15. Mots-clés à savoir placer
 
 `ACID`, `idempotence`, `partie double`, `verrou pessimiste`,
 `SELECT … FOR UPDATE`, `deadlock`, `isolation`, `JWT HS256`,
@@ -674,4 +696,5 @@ grand livre FinCore hors LoanCore : documenté comme non calculable localement.
 `intérêts courus`, `indemnité de remboursement anticipé`,
 `réduction de durée`, `réduction d'échéance`, `rééchelonnement`,
 `restructuration`, `contre-passation`, `écriture compensatoire`,
-`AML`, `alerte`, `déduplication`.`
+`AML`, `alerte`, `déduplication`, `ArchUnit`, `règle d'architecture`,
+`jour ouvré`, `calendrier bancaire`, `courus d'intérêts`.`
